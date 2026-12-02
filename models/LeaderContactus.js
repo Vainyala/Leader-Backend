@@ -16,6 +16,7 @@ const contactusSchema = new mongoose.Schema({
   const_off_mobile_number1: String,
   const_off_tel_number2: String,
   const_off_mobile_number2: String,
+  const_off_emailid: String,            // Added on 30/11/2026 to generalize for non political leader
   capital_off_address1: String,
   capital_off_address2: String,
   capital_off_address3: String,
@@ -27,7 +28,8 @@ const contactusSchema = new mongoose.Schema({
   capital_off_tel_number1: String,
   capital_off_mobile_number1: String,
   capital_off_tel_number2: String,
-  capital_off_mobile_number2: String
+  capital_off_mobile_number2: String,   // Added on 30/11/2026 to generalize for non political leader
+  capital_off_emailid: String,
 }, 
 {
     timestamps: { currentTime: getISTDate }

@@ -111,6 +111,8 @@ exports.updateContactus = async (req, res) => {
       { new: true }
     );
 
+    console.log("contactus: updated resultset:", updated);
+
     if (!updated) {
       return res.status(404).json({ error: 'Contact us data not found for mobile ' + leader_regd_mobile_no });
     }
