@@ -29,6 +29,13 @@ const mediaCornerSchema = new mongoose.Schema(
       required: true
     },
 
+    media_status: {
+      type: String,
+      enum: ['Active', 'Inactive', 'Expired'],
+      default: 'Active',
+      required: true
+    },
+
     media_file: {
       type: String,
       default: null

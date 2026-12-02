@@ -53,10 +53,10 @@ exports.addUserFeedback = async (req, res) => {
     // ----------------------------------------------------------
 
     if (
-      !req.body.leader_regd_mobile_no ||
-      !req.body.user_email_id ||
-      !req.body.uf_subject ||
-      !req.body.uf_desc ||
+      !req.body.leader_regd_mobile_no &&
+      !req.body.user_email_id &&
+      !req.body.uf_subject &&
+      !req.body.uf_desc &&
       !req.body.uf_type
     ) {
       console.log('Missing required params....');

@@ -406,13 +406,14 @@ exports.getMediaCorner = async (req, res, next) => {
   // --------------------------------------------------------
   if (
     status !== 'latest' &&
-    status !== 'history'
+    status !== 'history' &&
+    status !== 'inactive'
   ) {
 
     return res.status(400).json({
 
       error:
-        'Invalid status. Use latest or history'
+        'Invalid status. Use latest, history or inactive'
     });
   }
 
@@ -430,12 +431,17 @@ exports.getMediaCorner = async (req, res, next) => {
       media_type
     };
 
+    if (status === 'inactive') {
+      query.media_status = 'Inactive';
+    }
+
 
     // ========================================================
     // LATEST
     // ========================================================
     if (status === 'latest') {
 
+      query.media_status = { $nin: ['Inactive', 'Expired'] };
       query.$or = [
 
         // ----------------------------------------------------
@@ -494,7 +500,9 @@ exports.getMediaCorner = async (req, res, next) => {
     // ========================================================
     if (status === 'history') {
 
+      query.media_status = { $ne: 'Inactive' };
       query.$or = [
+        { media_status: 'Expired' },
 
         // ----------------------------------------------------
         // Case 1:
@@ -588,29 +596,11 @@ exports.getMediaCorner = async (req, res, next) => {
         }
 
 
-        // ----------------------------------------------------
-        // Useful for frontend
-        // ----------------------------------------------------
-        if (obj.user_input === 'Yes') {
-
-          const todayStart =
-            startOfDay(new Date());
-
-          const toDate =
-            obj.to_date
-              ? startOfDay(obj.to_date)
-              : null;
-
-
-          obj.is_date_expired =
-            toDate
-              ? todayStart > toDate
-              : false;
-
-        } else {
-
-          obj.is_date_expired = false;
+        if (status === 'history') {
+          obj.media_status = 'Expired';
         }
+        obj.is_date_expired =
+          status === 'history' && obj.user_input === 'Yes';
 
 
         return obj;
@@ -749,7 +739,8 @@ exports.updateMediaCorner =
         user_input,
         custom_text,
         from_date,
-        to_date
+        to_date,
+        media_status
       } = req.body;
 
 
@@ -802,6 +793,23 @@ exports.updateMediaCorner =
       const updatePayload = {
         ...req.body
       };
+
+      if (media_status !== undefined) {
+        if (typeof media_status !== 'string' ||
+            !['active', 'inactive'].includes(media_status.trim().toLowerCase())) {
+          return res.status(400).json({
+            error: 'media_status must be Active or Inactive. Expiry is determined by date.'
+          });
+        }
+        updatePayload.media_status =
+          media_status.trim().toLowerCase() === 'active' ? 'Active' : 'Inactive';
+      }
+
+      if (media_status !== undefined || from_date !== undefined || to_date !== undefined) {
+        if (String(existing.leader_regd_mobile_no) !== String(req.user.leader_regd_mobile_no)) {
+          return res.status(404).json({ error: 'Media Data not found', id });
+        }
+      }
 
 
       // ------------------------------------------------------
@@ -873,6 +881,10 @@ exports.updateMediaCorner =
           endOfDay(finalToDate);
 
 
+        if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) {
+          return res.status(400).json({ error: 'from_date and to_date must be valid dates' });
+        }
+
         if (fromDate > toDate) {
 
           return res.status(400).json({
@@ -893,6 +905,17 @@ exports.updateMediaCorner =
 
         updatePayload.to_date =
           toDate;
+      }
+
+      if (updatePayload.media_status &&
+          (normalizedUserInput === 'Yes'
+            ? updatePayload.to_date < startOfDay(new Date())
+            : existing.createdAt < new Date(startOfDay(new Date()).getTime() - 30 * 86400000))) {
+        return res.status(400).json({
+          error: normalizedUserInput === 'Yes'
+            ? 'Provide a to_date of today or later to change the status'
+            : 'This Media Corner entry has expired'
+        });
       }
 
 

@@ -35,7 +35,7 @@ exports.recordSplashClick = async (req, res) => {
         const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
         console.log("Decoded Token:", decoded);
-        
+
 
         const user = await User.findById(decoded.userId);
 
@@ -55,11 +55,19 @@ exports.recordSplashClick = async (req, res) => {
             });
         }
 
-        if (mediaRecord.media_type !== "LN") {
+        const allowedMediaTypes = ["LN", "AN"];
+
+        if (!allowedMediaTypes.includes(mediaRecord.media_type)) {
             return res.status(400).json({
-                message: "Only Latest News accepts responses."
+                message: "Only Latest News and Announcements accept responses."
             });
         }
+
+        // if (mediaRecord.media_type !== "LN" && mediaRecord.media_type !== "AN") {
+        //     return res.status(400).json({
+        //         message: "Only Latest News and Announcements accept responses."
+        //     });
+        // }
 
         if (mediaRecord.user_input !== "Yes") {
             return res.status(400).json({
@@ -114,7 +122,7 @@ exports.recordSplashClick = async (req, res) => {
             }
 
         });
-console.log("Email from token:", decoded.email);
+        console.log("Email from token:", decoded.email);
         logger.info(
             `[${requestId}] Splash click recorded for user ${user._id} on media ${media_corner_id}`
         );
