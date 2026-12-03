@@ -13,7 +13,10 @@ const STATUS_VALUES = [
 const REQUEST_TYPES = [
   'grievance',
   'appeal',
-  'complaint'
+  'complaint',
+  'request',
+  'per_sugg',
+  'pub_sugg'
 ];
 
 const AppGrievCompSchema = new mongoose.Schema(
@@ -144,6 +147,21 @@ AppGrievCompSchema.pre('save', async function (next) {
       case 'complaint':
         key = 'compl';
         prefix = 'compl';
+        break;
+
+      case 'request':
+        key = 'request';
+        prefix = 'RID';
+        break;
+
+      case 'per_sugg':
+        key = 'per_sugg';
+        prefix = 'PERID';
+        break;
+
+      case 'pub_sugg':
+        key = 'pub_sugg';
+        prefix = 'PUBID';
         break;
 
       default:

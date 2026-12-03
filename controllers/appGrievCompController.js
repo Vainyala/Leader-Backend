@@ -285,6 +285,7 @@ exports.createAppGrievComp = async (req, res, next) => {
 
 exports.getAllAppGrievComp = async (req, res, next) => {
 
+  //console.log("appGrievCompsController: getAllAppGrievComp API:  req.query:", req.query);
   try {
 
     console.log(
@@ -295,7 +296,8 @@ exports.getAllAppGrievComp = async (req, res, next) => {
 
     const {
       leader_regd_mobile_no,
-      user_email_id
+      user_email_id, 
+      request_type
     } = req.query;
 
 
@@ -308,23 +310,45 @@ exports.getAllAppGrievComp = async (req, res, next) => {
     );
 
 
-    const query = getDynamicQuery(
-      user_type,
-      leader_regd_mobile_no,
-      user_email_id
-    );
+          // 30/11/2026 -- Change applicable for LP Sharma App
+      // Get all pub_sugg --- any user can see any other user public suggestion.
 
+      let query;
+      if (request_type === "pub_sugg") {
+        query = { leader_regd_mobile_no };   // Filter by leader regd mobile no only
+        request_type
 
-    if (!query) {
+      } else {
+        query =
+          getDynamicQuery(
+            req.user_type,
+            leader_regd_mobile_no,
+            user_email_id,
+          );
 
-      return res.status(403).json({
-        message: 'Unauthorized user type'
-      });
-    }
+        if (!query) {
 
+          return res.status(403).json({
+
+            message:
+              'Unauthorized user type'
+
+          });
+        }
+      }
+
+      const finalQuery = {
+
+        ...query,
+
+        request_type
+
+      };
+
+  console.log("query: ", query);
 
     const entries = await AppGrievComp
-      .find(query)
+      .find(finalQuery)
       .sort({
         createdAt: -1
       });
@@ -1171,6 +1195,7 @@ exports.countAllAppGrievCompbyStatus = async (
 exports.getAllAppGrievCompbyTypenStatus =
   async (req, res, next) => {
 
+    console.log("appGrievCompController:  getAllAppGrievCompbyTypenStatus API: req.query: ", req.query, " : req.user_type: ", req.user_type);
     try {
 
       const {
@@ -1196,24 +1221,31 @@ exports.getAllAppGrievCompbyTypenStatus =
       }
 
 
-      const query =
-        getDynamicQuery(
-          req.user_type,
-          leader_regd_mobile_no,
-          user_email_id
-        );
+      // 30/11/2026 -- Change applicable for LP Sharma App
+      // Get all pub_sugg --- any user can see any other user public suggestion.
 
+      let query;
+      if (request_type === "pub_sugg") {
+        query = { leader_regd_mobile_no };   // Filter by leader regd mobile no only
 
-      if (!query) {
+      } else {
+        query =
+          getDynamicQuery(
+            req.user_type,
+            leader_regd_mobile_no,
+            user_email_id,
+          );
 
-        return res.status(403).json({
+        if (!query) {
 
-          message:
-            'Unauthorized user type'
+          return res.status(403).json({
 
-        });
+            message:
+              'Unauthorized user type'
+
+          });
+        }
       }
-
 
       const finalQuery = {
 
@@ -1259,6 +1291,8 @@ exports.getAllAppGrievCompbyTypenStatus =
       }
 
 
+      console.log("appGrievCompController:  getAllAppGrievCompbyTypenStatus API: finalQuery: ", finalQuery);
+    
       const entries =
         await AppGrievComp
           .find(finalQuery)

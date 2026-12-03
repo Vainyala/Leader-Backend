@@ -106,7 +106,7 @@ UserFeedbackSchema.pre('save', async function (next) {
     if (!tracker) {
       tracker = await SerialTracker.create({
         key: 'uf',
-        last_serial: 100
+        last_serial: 1000
       });
     }
 
@@ -114,7 +114,7 @@ UserFeedbackSchema.pre('save', async function (next) {
 
     await tracker.save();
 
-    this.uf_case_no = `uf${tracker.last_serial}`;
+    this.uf_case_no = `CASEID${tracker.last_serial}`;
 
     next();
   } catch (error) {
