@@ -1,4 +1,5 @@
 const User = require('../models/User');
+const { FcmTokenOwner } = require('../models/Notification');
 
 exports.saveFcmToken = async (req, res) => {
 
@@ -9,11 +10,11 @@ exports.saveFcmToken = async (req, res) => {
       user_email_id,
       fcm_token
     } = req.body;
-console.log("savefcmtoken body",req.body);
     if (
       !leader_regd_mobile_no ||
       !user_email_id ||
-      !fcm_token
+      typeof fcm_token !== 'string' ||
+      !fcm_token.trim()
     ) {
       return res.status(400).json({
         success: false,
@@ -22,17 +23,28 @@ console.log("savefcmtoken body",req.body);
       });
     }
 
+    if (req.client_regd_mobile_no !== req.user.leader_regd_mobile_no) {
+      return res.status(403).json({ success: false, message: 'App key does not belong to this leader' });
+    }
+
+    const token = fcm_token.trim();
+    await FcmTokenOwner.updateOne(
+      { _id: token },
+      { $set: { user_id: req.user._id } },
+      { upsert: true }
+    );
+
     const user =
       await User.findOneAndUpdate(
 
         {
-          leader_regd_mobile_no,
-          user_email_id
+          _id: req.user._id,
+          leader_regd_mobile_no: req.user.leader_regd_mobile_no
         },
 
         {
           $set: {
-            fcm_token: fcm_token.trim()
+            fcm_token: token
           }
         },
 

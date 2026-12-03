@@ -316,7 +316,6 @@ exports.getAllAppGrievComp = async (req, res, next) => {
       let query;
       if (request_type === "pub_sugg") {
         query = { leader_regd_mobile_no };   // Filter by leader regd mobile no only
-        request_type
 
       } else {
         query =
@@ -341,7 +340,7 @@ exports.getAllAppGrievComp = async (req, res, next) => {
 
         ...query,
 
-        request_type
+        request_type: req.requestTypeFilter
 
       };
 
@@ -411,7 +410,8 @@ exports.findAppGrievComp = async (req, res) => {
 
     const finalQuery = {
       ...query,
-      regn_no
+      regn_no,
+      request_type: req.requestTypeFilter
     };
 
 

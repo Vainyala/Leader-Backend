@@ -1,8 +1,5 @@
-const jwt = require("jsonwebtoken");
-
 const LeaderSplashMsgAnnouncement = require("../models/LeaderSplashMsgAnnouncement");
 const mediaCorner = require("../models/mediaCorner");
-const User = require("../models/User");
 const logger = require("../utils/logger");
 
 exports.recordSplashClick = async (req, res) => {
@@ -18,38 +15,11 @@ exports.recordSplashClick = async (req, res) => {
             });
         }
 
-        // ============================
-        // Decode JWT directly
-        // ============================
-
-        const authHeader = req.headers.authorization;
-
-        if (!authHeader || !authHeader.startsWith("Bearer ")) {
-            return res.status(401).json({
-                message: "Missing or invalid token"
-            });
-        }
-
-        const token = authHeader.split(" ")[1];
-
-        const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-        console.log("Decoded Token:", decoded);
-
-
-        const user = await User.findById(decoded.userId);
-
-        if (!user) {
-            return res.status(404).json({
-                error: "User not found"
-            });
-        }
-
-        // ============================
+        const user = req.user;
 
         const mediaRecord = await mediaCorner.findById(media_corner_id);
 
-        if (!mediaRecord) {
+        if (!mediaRecord || mediaRecord.leader_regd_mobile_no !== user.leader_regd_mobile_no) {
             return res.status(404).json({
                 error: "Media Corner record not found"
             });
@@ -75,6 +45,14 @@ exports.recordSplashClick = async (req, res) => {
             });
         }
 
+        const now = new Date();
+        if (mediaRecord.media_status !== "Active" || !mediaRecord.from_date ||
+            !mediaRecord.to_date || mediaRecord.from_date > now || mediaRecord.to_date < now) {
+            return res.status(409).json({
+                message: "This announcement is not accepting responses."
+            });
+        }
+
         const alreadyResponded =
             await LeaderSplashMsgAnnouncement.findOne({
                 media_corner_id,
@@ -89,13 +67,13 @@ exports.recordSplashClick = async (req, res) => {
 
         const click = await LeaderSplashMsgAnnouncement.create({
 
-            leader_regd_mobile_no: decoded.leader_regd_mobile_no,
+            leader_regd_mobile_no: user.leader_regd_mobile_no,
 
             media_corner_id: mediaRecord._id,
 
             user_id: user._id,
 
-            user_email_id: decoded.user_email_id || decoded.email,
+            user_email_id: user.user_email_id,
 
             user_mobile_no: user.mobile,
 
@@ -122,7 +100,6 @@ exports.recordSplashClick = async (req, res) => {
             }
 
         });
-        console.log("Email from token:", decoded.email);
         logger.info(
             `[${requestId}] Splash click recorded for user ${user._id} on media ${media_corner_id}`
         );
@@ -143,39 +120,31 @@ exports.recordSplashClick = async (req, res) => {
     }
 };
 
-exports.getSplashAnnouncements = async (req, res, next) => {
+const listSplashAnnouncements = (detailed) => async (req, res, next) => {
     const requestId = req.requestId || 'N/A';
     try {
-        if (req.user_type === 'user') {
+        if (req.user_type !== 'admin') {
             return res.status(403).json({ status: 'error', message: 'Alert! Action forbidden' });
         }
 
-        const { from_date, to_date, media_corner_id, leader_regd_mobile_no } = req.query;
-        const filter = {};
+        const { from_date, to_date, media_corner_id } = req.query;
+        const filter = { leader_regd_mobile_no: req.user.leader_regd_mobile_no };
 
-        if (leader_regd_mobile_no) filter.leader_regd_mobile_no = leader_regd_mobile_no;
         if (media_corner_id) filter.media_corner_id = media_corner_id;
 
         if (from_date || to_date) {
             filter.createdAt = {};
-            if (from_date) filter.createdAt.$gte = new Date(`${from_date}T00:00:00`);
-            if (to_date) filter.createdAt.$lte = new Date(`${to_date}T23:59:59`);
+            if (from_date) filter.createdAt.$gte = new Date(`${from_date}T00:00:00.000Z`);
+            if (to_date) filter.createdAt.$lte = new Date(`${to_date}T23:59:59.999Z`);
         }
-        // No date at all -> filter.createdAt stays unset -> returns ALL records, unfiltered by date
 
-        const records =
-            await LeaderSplashMsgAnnouncement.find(filter)
-
-                .populate(
-                    "media_corner_id",
-                    "media_header media_type custom_text media_file"
-                )
-
-                .sort({
-
-                    createdAt: -1
-
-                });
+        const query = LeaderSplashMsgAnnouncement.find(filter).sort({ createdAt: -1 });
+        if (detailed) {
+            query.populate("media_corner_id", "media_header media_type custom_text media_file");
+        } else {
+            query.select("name user_mobile_no user_email_id location.lat location.long createdAt -_id");
+        }
+        const records = await query;
         const totalResponses =
             await LeaderSplashMsgAnnouncement.countDocuments(filter);
         logger.info(`[${requestId}] ${records.length} splash announcement records fetched`);
@@ -185,3 +154,6 @@ exports.getSplashAnnouncements = async (req, res, next) => {
         return next(err);
     }
 };
+
+exports.getSplashAnnouncements = listSplashAnnouncements(false);
+exports.getSplashAnnouncementDetails = listSplashAnnouncements(true);

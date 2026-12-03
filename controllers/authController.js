@@ -14,6 +14,7 @@ const sendEmailOTP = require('../utils/sendOTP');
 const sendGreeting = require('../utils/sendGreeting');
 const AppOwner = require('../models/AppOwner');
 const CryptoService = require('../services/cryptoService');
+const { getLeaderRequestSettings } = require('../utils/leaderRequestTypes');
 let status_code = 400;
 
 // verify email - if its not already registered
@@ -368,13 +369,15 @@ exports.login = async (req, res) => {
     // User is not logged in so proceed to login
     const isMatch = await bcrypt.compare(password, user.password);
     if (!isMatch) return res.status(401).json({ message: 'Incorrect password' });
+    const statusError = User.getAccountStatusError(user);
+    if (statusError) return res.status(403).json(statusError);
 
     console.log('user_id fetched: ', user._id);
 
     //const accessToken = jwt.sign({ userId: user._id }, process.env.JWT_SECRET, { expiresIn: '5m' });
     const accessToken = jwt.sign(
       { userId: user._id,
-        leader_regd_mobile_no,
+        leader_regd_mobile_no: regd_mobile_no,
         email: user.user_email_id,
        }, 
       process.env.JWT_SECRET, 
@@ -384,7 +387,7 @@ exports.login = async (req, res) => {
     //const refreshToken = jwt.sign({ userId: user._id }, process.env.REFRESH_SECRET, { expiresIn: '7d' });
     const refreshToken = jwt.sign(
       { userId: user._id,
-        leader_regd_mobile_no,
+        leader_regd_mobile_no: regd_mobile_no,
         email: user.user_email_id
       }, 
       process.env.REFRESH_SECRET, 
@@ -400,7 +403,11 @@ exports.login = async (req, res) => {
     */
 
     console.log('login API: User Email id authenticated and logged in!');
-    res.status(200).json({ accessToken, refreshToken });
+    res.status(200).json({
+      accessToken,
+      refreshToken,
+      ...getLeaderRequestSettings(req.is_member_of_parliament)
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -444,6 +451,8 @@ exports.adminLogin = async (req, res) => {
     const isMatch = await bcrypt.compare(password, user.password);
     console.log('adminLogin API: isMatch: ', isMatch);
     if (!isMatch) return res.status(401).json({ message: 'Incorrect password' });
+    const statusError = User.getAccountStatusError(user);
+    if (statusError) return res.status(403).json(statusError);
 
     // user email found andpassword verified so proceed to generate token and share json response
 
@@ -500,7 +509,11 @@ exports.adminLogin = async (req, res) => {
     */
 
     console.log('login API: User Email id authenticated and logged in!');
-    res.status(200).json({ accessToken, refreshToken });
+    res.status(200).json({
+      accessToken,
+      refreshToken,
+      ...getLeaderRequestSettings(owner.is_member_of_parliament)
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -519,6 +532,9 @@ exports.refreshToken = async (req, res) => {
     if (!stored) return res.status(403).json({ message: 'Token invalid or expired' });
 
     const decoded = jwt.verify(token, process.env.REFRESH_SECRET);
+    if (String(decoded.userId) !== String(req.user._id)) {
+      return res.status(403).json({ message: 'Token invalid or expired' });
+    }
 
     console.log('refreshToken API: Decoded data: ', decoded);
 

@@ -7,7 +7,11 @@ const logger = require('../utils/logger');
 const { logFileChange } = require('../utils/auditLogger');
 
 const mediaCorner = require('../models/mediaCorner');
+const mongoose = require('mongoose');
+const LeaderAbout = require('../models/LeaderAbout');
+const AboutSerialTracker = require('../models/AboutSerialTracker');
 const notificationService = require('../services/notificationService');
+const { getISTDate } = require('../utils/helperFunctions');
 
 
 /**
@@ -56,35 +60,40 @@ const normalizeUserInput = (value) => {
   return 'No';
 };
 
+const isAboutType = (value) => ['about', 'aboutus'].includes(value);
+
+function isAboutLink(value) {
+  if (value === undefined || value === null || value === '') return true;
+  if (typeof value !== 'string') return false;
+  try {
+    return ['http:', 'https:'].includes(new URL(value).protocol);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * ============================================================
  * Helper: Start of day
  * ============================================================
  */
-const startOfDay = (date) => {
+const mediaDayBoundary = (value, time) => {
+  let day = value;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return date;
+    day = new Date(date.getTime() + 19800000).toISOString().slice(0, 10);
+  }
 
-  const d = new Date(date);
-
-  d.setHours(0, 0, 0, 0);
-
-  return d;
+  const utcDay = new Date(day);
+  if (Number.isNaN(utcDay.getTime()) || utcDay.toISOString().slice(0, 10) !== day) {
+    return new Date(NaN);
+  }
+  return new Date(`${day}T${time}+05:30`);
 };
 
-
-/**
- * ============================================================
- * Helper: End of day
- * ============================================================
- */
-const endOfDay = (date) => {
-
-  const d = new Date(date);
-
-  d.setHours(23, 59, 59, 999);
-
-  return d;
-};
+const startOfDay = (date) => mediaDayBoundary(date, '00:00:00.000');
+const endOfDay = (date) => mediaDayBoundary(date, '23:59:59.999');
 
 
 /**
@@ -115,6 +124,7 @@ exports.createMediaCorner = async (req, res) => {
       media_narration,
       media_url,
       media_type,
+      about_section_id,
       custom_text,
       user_input,
       from_date,
@@ -164,6 +174,14 @@ exports.createMediaCorner = async (req, res) => {
     const normalizedUserInput =
       normalizeUserInput(user_input);
 
+    const isAboutCard = isAboutType(media_type);
+    if (isAboutCard && (!mongoose.isObjectIdOrHexString(about_section_id) ||
+        !isAboutLink(media_url) || normalizedUserInput === 'Yes')) {
+      if (req.file) deleteFile(req.file.filename);
+      return res.status(400).json({
+        error: 'About cards require about_section_id, an optional HTTP(S) media_url, and user_input No.'
+      });
+    }
 
     // --------------------------------------------------------
     // Validate Yes case
@@ -194,6 +212,10 @@ exports.createMediaCorner = async (req, res) => {
       const fromDate = startOfDay(from_date);
       const toDate = endOfDay(to_date);
 
+
+      if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) {
+        return res.status(400).json({ error: 'from_date and to_date must be valid dates' });
+      }
 
       if (fromDate > toDate) {
 
@@ -253,7 +275,7 @@ exports.createMediaCorner = async (req, res) => {
       media_url:
         media_url || null,
 
-      media_type,
+      media_type: isAboutCard ? 'about' : media_type,
 
       media_file:
         mediaFilePath,
@@ -277,6 +299,20 @@ exports.createMediaCorner = async (req, res) => {
           : null
     };
 
+    if (isAboutCard) {
+      const sectionExists = await LeaderAbout.exists({
+        _id: req.user.leader_regd_mobile_no,
+        'sections._id': about_section_id
+      });
+      if (!sectionExists) {
+        if (req.file) deleteFile(req.file.filename);
+        return res.status(404).json({ error: 'About Us section not found for this leader.' });
+      }
+      mediaData.about_section_id = about_section_id;
+      mediaData.about_card_serial = await AboutSerialTracker.nextSerial(
+        req.user.leader_regd_mobile_no, about_section_id
+      );
+    }
 
     // --------------------------------------------------------
     // Create Media Corner
@@ -293,7 +329,7 @@ exports.createMediaCorner = async (req, res) => {
     // --------------------------------------------------------
     // Notify all users of this leader (saved + push)
     // --------------------------------------------------------
-    notificationService.notifyLeaderUsers(leader_regd_mobile_no, {
+    notificationService.notifyLeaderUsers(req.user.leader_regd_mobile_no, {
       title: 'New Media Added',
       body: media_header,
       type: 'media',
@@ -420,140 +456,76 @@ exports.getMediaCorner = async (req, res, next) => {
 
   try {
 
-    const today =
-      startOfDay(new Date());
+    const isAdmin = req.user_type === 'admin';
+    if (!isAdmin && status !== 'latest') {
+      return res.status(200).json([]);
+    }
 
-
-    let query = {
-
-      leader_regd_mobile_no,
-
-      media_type
+    const { from_date, to_date } = req.query;
+    const dayMs = 86400000;
+    const parseDay = (value) => {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        return NaN;
+      }
+      const timestamp = Date.parse(value);
+      return Number.isFinite(timestamp) &&
+        new Date(timestamp).toISOString().slice(0, 10) === value ? timestamp : NaN;
     };
 
-    if (status === 'inactive') {
+    // createdAt uses the same IST-shifted timestamps as getISTDate().
+    const today = parseDay(getISTDate().toISOString().slice(0, 10));
+    const latestStart = today - 29 * dayMs;
+    const tomorrow = today + dayMs;
+    const now = new Date();
+    const history = {
+      $or: [
+        { createdAt: { $lt: new Date(latestStart) } },
+        { media_status: 'Expired' },
+        { user_input: 'Yes', to_date: { $type: 'date', $lt: now } }
+      ]
+    };
+    const query = { leader_regd_mobile_no, media_type, $and: [] };
+
+    if (from_date !== undefined || to_date !== undefined) {
+      const from = parseDay(from_date);
+      const to = parseDay(to_date);
+      if (!Number.isFinite(from) || !Number.isFinite(to) ||
+          from > to || to - from >= 30 * dayMs || to > today) {
+        return res.status(400).json({
+          error: 'Provide from_date and to_date in YYYY-MM-DD format for up to 30 days ending today or earlier'
+        });
+      }
+      query.$and.push({ createdAt: { $gte: new Date(from), $lt: new Date(to + dayMs) } });
+    }
+
+    if (status === 'latest') {
+      query.$and.push(
+        { createdAt: { $gte: new Date(latestStart), $lt: new Date(tomorrow) } },
+        { $nor: history.$or }
+      );
+    } else if (status === 'history') {
+      query.$and.push(history);
+    } else {
       query.media_status = 'Inactive';
     }
 
-
-    // ========================================================
-    // LATEST
-    // ========================================================
-    if (status === 'latest') {
-
-      query.media_status = { $nin: ['Inactive', 'Expired'] };
-      query.$or = [
-
-        // ----------------------------------------------------
-        // Case 1:
-        // user_input = No
-        //
-        // Created date + 30 days
-        // ----------------------------------------------------
+    if (!isAdmin) {
+      // Older documents without media_status were active by default.
+      query.$and.push(
+        { $or: [{ media_status: 'Active' }, { media_status: { $exists: false } }] },
         {
-          user_input: 'No',
-
-          $expr: {
-
-            $gte: [
-
-              {
-                $dateAdd: {
-
-                  startDate: '$createdAt',
-
-                  unit: 'day',
-
-                  amount: 30
-                }
-              },
-
-              today
-            ]
-          }
-        },
-
-
-        // ----------------------------------------------------
-        // Case 2:
-        // user_input = Yes
-        //
-        // Today must be between from_date and to_date
-        // ----------------------------------------------------
-        {
-          user_input: 'Yes',
-
-          from_date: {
-            $lte: endOfDay(new Date())
-          },
-
-          to_date: {
-            $gte: today
-          }
+          $or: [
+            { user_input: { $ne: 'Yes' } },
+            { user_input: 'Yes', from_date: { $lte: now }, to_date: { $gte: now } }
+          ]
         }
-      ];
+      );
     }
 
-
-    // ========================================================
-    // HISTORY
-    // ========================================================
-    if (status === 'history') {
-
-      query.media_status = { $ne: 'Inactive' };
-      query.$or = [
-        { media_status: 'Expired' },
-
-        // ----------------------------------------------------
-        // Case 1:
-        // user_input = No
-        //
-        // More than 30 days old
-        // ----------------------------------------------------
-        {
-          user_input: 'No',
-
-          $expr: {
-
-            $lt: [
-
-              {
-                $dateAdd: {
-
-                  startDate: '$createdAt',
-
-                  unit: 'day',
-
-                  amount: 30
-                }
-              },
-
-              today
-            ]
-          }
-        },
-
-
-        // ----------------------------------------------------
-        // Case 2:
-        // user_input = Yes
-        //
-        // to_date has already passed
-        // ----------------------------------------------------
-        {
-          user_input: 'Yes',
-
-          to_date: {
-            $lt: today
-          }
-        }
-      ];
+    if (query.$and.length === 0) {
+      delete query.$and;
     }
 
-
-    // --------------------------------------------------------
-    // Latest date first
-    // --------------------------------------------------------
     const records =
       await mediaCorner
         .find(query)
@@ -596,12 +568,9 @@ exports.getMediaCorner = async (req, res, next) => {
         }
 
 
-        if (status === 'history') {
-          obj.media_status = 'Expired';
-        }
         obj.is_date_expired =
-          status === 'history' && obj.user_input === 'Yes';
-
+          obj.user_input === 'Yes' && Boolean(obj.to_date && obj.to_date < now);
+        obj.media_status = obj.is_date_expired ? 'Expired' : (obj.media_status || 'Active');
 
         return obj;
       });
@@ -774,7 +743,8 @@ exports.updateMediaCorner =
       // ------------------------------------------------------
       const existing =
         await mediaCorner.findOne({
-          _id: id
+          _id: id,
+          leader_regd_mobile_no: req.user.leader_regd_mobile_no
         });
 
 
@@ -790,9 +760,23 @@ exports.updateMediaCorner =
       }
 
 
-      const updatePayload = {
-        ...req.body
-      };
+      const updatePayload = {};
+      const editableFields = ['media_header', 'media_narration', 'media_url', 'media_type', 'media_timestamp'];
+      for (const field of editableFields) {
+        if (Object.hasOwn(req.body, field)) updatePayload[field] = req.body[field];
+      }
+
+      const isAboutCard = existing.media_type === 'about';
+      const changesAboutLink = Object.hasOwn(req.body, 'about_section_id') &&
+        String(existing.about_section_id) !== String(req.body.about_section_id);
+      const changesAboutType = updatePayload.media_type !== undefined &&
+        isAboutCard !== isAboutType(updatePayload.media_type);
+      if (changesAboutLink || changesAboutType ||
+          (isAboutCard && (!isAboutLink(updatePayload.media_url) || normalizeUserInput(user_input) === 'Yes'))) {
+        if (req.file) deleteFile(req.file.filename);
+        return res.status(400).json({ error: 'About cards keep their section and type, use HTTP(S) links, and have no response button.' });
+      }
+      if (isAboutCard) updatePayload.media_type = 'about';
 
       if (media_status !== undefined) {
         if (typeof media_status !== 'string' ||
@@ -804,13 +788,6 @@ exports.updateMediaCorner =
         updatePayload.media_status =
           media_status.trim().toLowerCase() === 'active' ? 'Active' : 'Inactive';
       }
-
-      if (media_status !== undefined || from_date !== undefined || to_date !== undefined) {
-        if (String(existing.leader_regd_mobile_no) !== String(req.user.leader_regd_mobile_no)) {
-          return res.status(404).json({ error: 'Media Data not found', id });
-        }
-      }
-
 
       // ------------------------------------------------------
       // Normalize user_input
@@ -874,11 +851,11 @@ exports.updateMediaCorner =
 
 
         const fromDate =
-          startOfDay(finalFromDate);
+          from_date === undefined ? finalFromDate : startOfDay(finalFromDate);
 
 
         const toDate =
-          endOfDay(finalToDate);
+          to_date === undefined ? finalToDate : endOfDay(finalToDate);
 
 
         if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) {
@@ -907,17 +884,12 @@ exports.updateMediaCorner =
           toDate;
       }
 
-      if (updatePayload.media_status &&
-          (normalizedUserInput === 'Yes'
-            ? updatePayload.to_date < startOfDay(new Date())
-            : existing.createdAt < new Date(startOfDay(new Date()).getTime() - 30 * 86400000))) {
+      if (updatePayload.media_status === 'Active' &&
+          normalizedUserInput === 'Yes' && updatePayload.to_date < new Date()) {
         return res.status(400).json({
-          error: normalizedUserInput === 'Yes'
-            ? 'Provide a to_date of today or later to change the status'
-            : 'This Media Corner entry has expired'
+          error: 'Provide a to_date of today or later to activate this media corner'
         });
       }
-
 
       // ------------------------------------------------------
       // If No
@@ -955,10 +927,11 @@ exports.updateMediaCorner =
         await mediaCorner.findOneAndUpdate(
 
           {
-            _id: id
+            _id: id,
+            leader_regd_mobile_no: req.user.leader_regd_mobile_no
           },
 
-          updatePayload,
+          { $set: updatePayload },
 
           {
             new: true,
@@ -967,6 +940,10 @@ exports.updateMediaCorner =
           }
         );
 
+
+      if (!updatedMedia) {
+        return res.status(404).json({ error: 'Media Data not found', id });
+      }
 
       // ------------------------------------------------------
       // Delete old file only after DB update
@@ -984,7 +961,7 @@ exports.updateMediaCorner =
 
 
       // Notify all users of this leader (saved + push)
-      notificationService.notifyLeaderUsers(updatedMedia.leader_regd_mobile_no, {
+      notificationService.notifyLeaderUsers(req.user.leader_regd_mobile_no, {
         title: 'Media Updated',
         body: updatedMedia.media_header,
         type: 'media_update',
@@ -1061,7 +1038,8 @@ exports.deleteMediaCornerImage =
       // unlike deleteOne()
       const profile =
         await mediaCorner.findOneAndDelete({
-          _id: id
+          _id: id,
+          leader_regd_mobile_no: req.user.leader_regd_mobile_no
         });
 
 

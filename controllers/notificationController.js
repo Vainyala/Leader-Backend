@@ -5,7 +5,7 @@ exports.sendNotificationAPI = async (req, res) => {
   try {
     const { token, title, body, type = "general" } = req.body;
 
-    if (!token) {
+    if (typeof token !== "string" || !token.trim()) {
       return res.status(400).json({ success: false, message: "FCM token is required" });
     }
     if (!title) {
@@ -13,6 +13,14 @@ exports.sendNotificationAPI = async (req, res) => {
     }
     if (!body) {
       return res.status(400).json({ success: false, message: "Notification body is required" });
+    }
+
+    const recipient = await notificationService.resolvePushRecipient(token.trim());
+    const sameAccount = recipient && String(recipient._id) === String(req.user._id);
+    const sameLeaderAdmin = recipient && req.user.user_type === "admin" &&
+      req.user_type === "admin" && recipient.leader_regd_mobile_no === req.user.leader_regd_mobile_no;
+    if (req.client_regd_mobile_no !== req.user.leader_regd_mobile_no || (!sameAccount && !sameLeaderAdmin)) {
+      return res.status(403).json({ success: false, message: "FCM token does not belong to an allowed account" });
     }
 
     const response = await notificationService.sendNotification({
