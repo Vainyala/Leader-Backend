@@ -77,6 +77,7 @@ const auditRoutes = require('./routes/auditRoutes');
 
 // 10/10/2025 -- Media Corner Routes
 const mediaCornerRoutes = require('./routes/mediaCornerRoutes');
+const leaderAboutRoutes = require('./routes/leaderAboutRoutes');
 
 // 02/11/2025 -- Leader Documents Routes
 const leaderDocumentRoutes = require('./routes/leaderDocumentRoutes');
@@ -243,6 +244,7 @@ app.use('/api/assemblyconstituencies', assemblyConstituenciesRoutes);
 
 // Media Corner -- added on 10/10/2025
 app.use('/api/mediacorner', mediaCornerRoutes);
+app.use('/api/aboutus', leaderAboutRoutes);
 
 
 // 02/11/2025

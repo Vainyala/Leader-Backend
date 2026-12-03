@@ -21,6 +21,7 @@ module.exports = async function validateAppKey(req, res, next) {
 
 
   let user_email_id;
+  let leader_regd_mobile_no;
 
   const method = req.method;
   console.log('validateAppKey: Method: ', method);
@@ -80,6 +81,7 @@ module.exports = async function validateAppKey(req, res, next) {
 
     // Attach client_regd_mobil_no, aaid and fingerprint to request to make it globally available
     req.client_regd_mobile_no = client_regd_mobile_no;
+    req.is_member_of_parliament = owner.is_member_of_parliament === true;
     req.device_aaid = device_aaid;
     req.device_fingerprint = device_fingerprint
     console.log('validateAppKey: Mapped to req: device_aaid: ', req.device_aaid, ' ,device_fingerprint: ', device_fingerprint);
@@ -120,6 +122,21 @@ module.exports = async function validateAppKey(req, res, next) {
 
 
 
+
+// Write routes can accept identity fields in Postman Params or in the body.
+module.exports.readAdminIdentity = function (req, res, next) {
+  if (req.method === 'PATCH' || req.method === 'POST') {
+    const body = req.body ?? {};
+    const leaderNumber = body.leader_regd_mobile_no ?? req.query.leader_regd_mobile_no;
+    const email = body.user_email_id ?? req.query.user_email_id;
+    if (typeof leaderNumber !== 'string' || !leaderNumber.trim() ||
+        typeof email !== 'string' || !email.trim()) {
+      return res.status(400).json({ message: 'Provide the admin leader number and email' });
+    }
+    req.body = { ...body, leader_regd_mobile_no: leaderNumber.trim(), user_email_id: email.trim() };
+  }
+  return next();
+};
 
 // const CryptoService = require('../services/cryptoService');
 // const AppOwner = require('../models/AppOwner');

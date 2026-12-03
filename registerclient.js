@@ -25,6 +25,15 @@ function askQuestion(query) {
   return new Promise(resolve => rl.question(query, resolve));
 }
 
+async function askMemberOfParliament() {
+  while (true) {
+    const answer = (await askQuestion('Member of Parliament? (yes/no): ')).trim().toLowerCase();
+    if (['yes', 'y', 'true'].includes(answer)) return true;
+    if (['no', 'n', 'false'].includes(answer)) return false;
+    console.log('Please enter yes or no.');
+  }
+}
+
 async function getNextClientId() {
   try {
     const last = await AppOwner.findOne().sort({ client_id: -1 });
@@ -44,6 +53,7 @@ async function getNextClientId() {
     const invoice_date = await askQuestion('📅 Invoice Date (Unix Epoch): ');
     const client_name = await askQuestion('👤 Client Name: ');
     const client_app_name = await askQuestion('👤 Client App Name: ');
+    const is_member_of_parliament = await askMemberOfParliament();
     const email = await askQuestion('📧 Client Email: ');
     const mobile = await askQuestion('📱 Client   Mobile: ');
 
@@ -96,6 +106,7 @@ const hashedPassword = await bcrypt.hash(password, 10);
       client_id,
       client_name,
       client_app_name,
+      is_member_of_parliament,
       client_regd_email: encryptedEmail,
       client_regd_mobile_no: encryptedMobile
     });

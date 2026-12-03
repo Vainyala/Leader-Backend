@@ -72,4 +72,19 @@ router.post('/profile/verifyemailotp', validateAppKey, verifyEmailOTP);
 // Forgot Password  -- 29/10/2025
 router.put('/profile/fp',  validateAppKey, forgotPassword);
 
+router.use('/admin/users', validateAppKey.readAdminIdentity, validateAppKey, authenticate, (req, res, next) => {
+  if (req.user_type !== 'admin' || req.user.user_type !== 'admin' ||
+      req.user.leader_regd_mobile_no !== req.client_regd_mobile_no) {
+    return res.status(403).json({ message: 'Admin access is required for this leader' });
+  }
+  return next();
+});
+
+router.param('user_id', userController.validateUserId);
+router.get('/admin/users', userController.listUsers);
+router.get('/admin/users/export', userController.exportUsers);
+router.get('/admin/users/:user_id', userController.getUser);
+router.patch('/admin/users/:user_id/status', userController.updateStatus);
+router.post('/admin/users/:user_id/warning', userController.sendWarning);
+
 module.exports = router;

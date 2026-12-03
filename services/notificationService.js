@@ -7,6 +7,7 @@ const { getMessaging } = require("firebase-admin/messaging");
 const User = require("../models/User");
 const Notification = require("../models/Notification");
 const LeaderCoordinates = require("../models/LeaderCoordinates");
+const { FcmTokenOwner } = Notification;
 
 const serviceAccount = require(path.resolve(process.env.FIREBASE_SERVICE_ACCOUNT));
 
@@ -61,6 +62,16 @@ const sendNotification = async ({ token, title, body, type = "general", data = {
 | Never throws – a notification problem must not break the main API.
 |--------------------------------------------------------------------------
 */
+const resolvePushRecipient = async (token) => {
+  const binding = await FcmTokenOwner.findById(token).lean();
+  const filter = { fcm_token: token };
+  if (binding) filter._id = binding.user_id;
+
+  // Older registrations can still receive pushes when the token has one owner.
+  const users = await User.find(filter).select("_id leader_regd_mobile_no").limit(2).lean();
+  return users.length === 1 ? users[0] : null;
+};
+
 const notifyUser = async ({ user, title, body, type = "general", reference_id = null, data = {} }) => {
   if (!user) return null;
 
@@ -80,8 +91,13 @@ const notifyUser = async ({ user, title, body, type = "general", reference_id = 
     console.error("Notification save failed:", err.message);
   }
 
-  if (user.fcm_token) {
+  if (saved && user.fcm_token) {
     try {
+      const recipient = await resolvePushRecipient(user.fcm_token);
+      if (!recipient || String(recipient._id) !== String(user._id) ||
+          recipient.leader_regd_mobile_no !== user.leader_regd_mobile_no) {
+        return saved;
+      }
       await sendNotification({
         token: user.fcm_token,
         title,
@@ -117,6 +133,7 @@ const notifyLeaderUsers = async (
     const users = await User.find({
       leader_regd_mobile_no,
       user_type: { $ne: "admin" },
+      user_status: { $nin: ["inactive", "blocked", "suspended", "suspend"] },
     }).select("_id leader_regd_mobile_no fcm_token");
 console.log(`notifyLeaderUsers: Found ${users.length} users for leader ${leader_regd_mobile_no}`);
     // Small batches so a large user base doesn't fire thousands of pushes at once
@@ -159,6 +176,7 @@ const notifyLeaderChange = (leader_regd_mobile_no, section, action = "updated") 
 
 module.exports = {
   sendNotification,
+  resolvePushRecipient,
   notifyUser,
   notifyLeaderUsers,
   notifyLeaderChange,

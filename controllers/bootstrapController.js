@@ -9,6 +9,7 @@ const BootstrapLog = require('../models/BootstrapLog');
 const DeviceInfo = require('../models/DeviceInfo');
 const generateAppKey = require('../utils/generateAppKey');
 const UpdatesTrackerModel = require('../models/UpdatesTrackerModel');
+const { getLeaderRequestSettings } = require('../utils/leaderRequestTypes');
 
 console.log(' bootstrapController loaded');
 
@@ -78,7 +79,8 @@ console.log(' bootstrapController: Incoming app-key:', incomingKey);
         client_name: owner.client_name,
         client_app_name: owner.client_app_name,
         client_email: decryptedEmail,
-        client_mobile: decryptedMobile
+        client_mobile: decryptedMobile,
+        ...getLeaderRequestSettings(owner.is_member_of_parliament)
       }
     });
   } catch (err) {
