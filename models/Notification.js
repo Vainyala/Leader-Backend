@@ -34,4 +34,12 @@ const notificationSchema = new mongoose.Schema(
 // Fast "my notifications, latest first"
 notificationSchema.index({ user_id: 1, createdAt: -1 });
 
-module.exports = mongoose.model('Notification', notificationSchema);
+const tokenOwnerSchema = new mongoose.Schema({
+  _id: { type: String, required: true },
+  user_id: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true }
+});
+
+const Notification = mongoose.model('Notification', notificationSchema);
+Notification.FcmTokenOwner = mongoose.model('FcmTokenOwner', tokenOwnerSchema);
+
+module.exports = Notification;

@@ -22,6 +22,13 @@ const validateAppKey =
 const authenticate =
   require('../middleware/authenticate');
 
+const requireLeaderAdmin = (req, res, next) => {
+  if (req.user_type !== 'admin' || req.user.user_type !== 'admin' ||
+      req.user.leader_regd_mobile_no !== req.client_regd_mobile_no) {
+    return res.status(403).json({ error: 'Admin access is required for this leader' });
+  }
+  return next();
+};
 
 // ============================================================
 // CREATE MEDIA CORNER
@@ -31,6 +38,7 @@ router.post(
   uploadMedia.single('media_file'),
   validateAppKey,
   authenticate,
+  requireLeaderAdmin,
 
   async (req, res) => {
 
@@ -74,6 +82,7 @@ router.post(
 router.get(
   '/',
   validateAppKey,
+  (req, res, next) => req.user_type === 'admin' ? authenticate(req, res, next) : next(),
   getMediaCorner
 );
 
@@ -95,6 +104,7 @@ router.put(
   uploadMedia.single('media_file'),
   validateAppKey,
   authenticate,
+  requireLeaderAdmin,
 
   async (req, res) => {
 
@@ -133,6 +143,7 @@ router.delete(
   '/',
   validateAppKey,
   authenticate,
+  requireLeaderAdmin,
   deleteMediaCornerImage
 );
 

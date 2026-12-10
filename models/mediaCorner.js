@@ -29,6 +29,9 @@ const mediaCornerSchema = new mongoose.Schema(
       required: true
     },
 
+    about_section_id: mongoose.Schema.Types.ObjectId,
+    about_card_serial: Number,
+
     media_status: {
       type: String,
       enum: ['Active', 'Inactive', 'Expired'],
@@ -78,6 +81,10 @@ const mediaCornerSchema = new mongoose.Schema(
   }
 );
 
+mediaCornerSchema.index(
+  { leader_regd_mobile_no: 1, about_section_id: 1, about_card_serial: 1 },
+  { unique: true, partialFilterExpression: { media_type: 'about', about_card_serial: { $type: 'number' } } }
+);
 
 /**
  * Validate Media Corner before saving

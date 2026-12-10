@@ -8,6 +8,7 @@ const AppOwnerSchema = new mongoose.Schema({
   client_id: Number,
   client_name: String,
   client_app_name: String,
+  is_member_of_parliament: { type: Boolean, default: false },
   client_regd_email: String, // encrypted
   client_regd_mobile_no: String // encrypted
 }, { timestamps: true });

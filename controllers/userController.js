@@ -3,6 +3,9 @@ const User = require('../models/User');
 const logger = require('../utils/logger');
 const bcrypt = require('bcryptjs'); //  For Change Password --- Hashing
 const sendEmailOTP = require('../utils/sendOTP');
+const mongoose = require('mongoose');
+const { pipeline } = require('node:stream/promises');
+const notificationService = require('../services/notificationService');
 
 // View Profile
 exports.viewProfile = async (req, res) => {
@@ -337,57 +340,6 @@ const registeruser = await User.findOne({
   }
 };
 
-
-// Forgot Password :   PUT Methods 
-// exports.forgotPassword = async (req, res, next) => {
-  
-//   try {
-//     const { user_email_id, npassword, leader_regd_mobile_no } = req.body;
-//     console.log("forgotPassword: Body:", req.body);
-//     const email = user_email_id;
-//     const regd_mobile_no = leader_regd_mobile_no;
-
-//     console.log('user_email_id from req.body: ', email);
-//     console.log('leader_regd_mobile_no from req.body: ', regd_mobile_no);
-
-//     const user = await User.findOne({ user_email_id: email.toLowerCase().trim(), 
-//       leader_regd_mobile_no: regd_mobile_no });
-//     console.log('User found for forgot password:', user);
-//     if (!user ) {
-//       return res.status(400).json({ message: 'User not found or not verified' });
-//     }
-
-//     if (!user.isEmailOTPVerified) {
-//        return res.status(400).json({ 
-//         message: 'Alert! Email OTP is not verified, Plz verify Email OTP and then retry' });
-//     }
-
-//     const hashedPassword = await bcrypt.hash(npassword, 10);
-    
-//     // Mark email as verified
-//     user.password = hashedPassword;
-//     user.isEmailOTPVerified = false;  // Update false to avoid calling forgot password api directly
-    
-//     await user.save();
-
-//     console.log('Forgot Password API: isEmailVerified & isEmailotpVerified set to false in Users DB');
-//     const updatedUser = await user.save();
-
-//     if (updatedUser) {
-//         console.log('Password updated successfully');
-//         res.status(200).json({
-//         message: 'Password updated successfully',
-//       });
-//     } else {
-//       console.log('Alert! Password update failed, please retry.');
-//       return res.status(401).json({ message: 'Alert! Password update failed, please retry.' });
-//     }
-//   } catch (err) {
-//     console.error('Forgot Password Error:', err);
-//     res.status(500).json({ message: 'Server error' });
-//   }
-// };
-
 exports.forgotPassword = async (req, res, next) => {
   try {
     const {
@@ -496,3 +448,176 @@ console.log('[FORGOT PASSWORD] User found:', user);
   }
 };
 
+// Admin user management and Excel export.
+const XML_ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+
+function row(values) {
+  const cells = values.map((value) => {
+    const text = value instanceof Date ? value.toISOString() : String(value ?? '');
+    const escaped = text.replace(/[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '')
+      .replace(/[&<>"]/g, (character) => XML_ENTITIES[character]);
+    return `<Cell><Data ss:Type="String">${escaped}</Data></Cell>`;
+  });
+  return `<Row>${cells.join('')}</Row>\n`;
+}
+
+async function* excelWorkbook(columns, records) {
+  yield '<?xml version="1.0" encoding="UTF-8"?>\n<?mso-application progid="Excel.Sheet"?>\n';
+  yield '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">';
+  yield '<Worksheet ss:Name="Users"><Table>\n';
+  yield row(columns);
+  for await (const record of records) {
+    yield row(columns.map((column) => record[column]));
+  }
+  yield '</Table></Worksheet></Workbook>';
+}
+
+const SUMMARY = 'name mobile user_email_id city user_type user_status';
+const DETAILS = [
+  '_id', 'leader_regd_mobile_no', 'name', 'mobile', 'user_email_id', 'profile_image',
+  'address', 'city', 'district', 'state', 'pincode', 'facebook', 'twitter', 'instagram',
+  'user_type', 'user_status', 'user_status_reason', 'user_status_changed_at',
+  'user_status_changed_by', 'isEmailVerified', 'isEmailOTPVerified', 'createdAt', 'updatedAt'
+];
+const STATUS_MESSAGES = {
+  active: 'Your account has been reactivated by your admin.',
+  inactive: 'Your account has been inactivated by your admin. Contact your admin or helpdesk.',
+  blocked: 'Your account has been permanently blocked by your admin. Contact your admin or helpdesk.'
+};
+
+const leaderUsers = (req) => ({ leader_regd_mobile_no: req.user.leader_regd_mobile_no });
+const moderationTarget = (req) => ({
+  ...leaderUsers(req),
+  _id: req.params.user_id,
+  $or: [{ user_type: 'user' }, { user_type: { $exists: false } }]
+});
+const withStatus = (user) => ({
+  ...user,
+  user_type: user.user_type ?? 'user',
+  user_status: user.user_status ?? 'active'
+});
+
+exports.listUsers = async (req, res, next) => {
+  try {
+    const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
+    const filter = leaderUsers(req);
+    const [total, users] = await Promise.all([
+      User.countDocuments(filter),
+      User.find(filter).select(SUMMARY).sort({ name: 1, _id: 1 }).skip((page - 1) * limit).limit(limit).lean()
+    ]);
+    res.json({ total, page, limit, users: users.map(withStatus) });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.getUser = async (req, res, next) => {
+  try {
+    const user = await User.findOne({ ...leaderUsers(req), _id: req.params.user_id }).select(DETAILS.join(' ')).lean();
+    if (!user) return res.status(404).json({ message: 'User not found' });
+    return res.json(withStatus(user));
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.exportUsers = async (req, res, next) => {
+  try {
+    const cursor = User.find(leaderUsers(req)).select(DETAILS.join(' ')).sort({ name: 1, _id: 1 }).lean().cursor();
+    async function* records() {
+      for await (const user of cursor) yield withStatus(user);
+    }
+    res.attachment('users.xml').type('application/xml');
+    await pipeline(excelWorkbook(DETAILS, records()), res);
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.validateUserId = (req, res, next) => {
+  if (!mongoose.isObjectIdOrHexString(req.params.user_id)) {
+    return res.status(400).json({ message: 'Invalid user_id' });
+  }
+  return next();
+};
+
+exports.updateStatus = async (req, res, next) => {
+  try {
+    const requestedStatus = req.body.user_status ?? req.query.user_status;
+    let status = typeof requestedStatus === 'string' ? requestedStatus.trim().toLowerCase() : '';
+    if (['suspended', 'suspend'].includes(status)) status = 'blocked';
+    const reason = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
+    if (!Object.hasOwn(STATUS_MESSAGES, status) || !reason || reason.length > 250) {
+      return res.status(400).json({
+        message: 'Use active, inactive, or blocked and provide a reason of 1 to 250 characters'
+      });
+    }
+
+    const target = moderationTarget(req);
+    const statusFilter = status === 'active'
+      ? { user_status: 'inactive' }
+      : { user_status: { $nin: [status, 'blocked', 'suspended', 'suspend'] } };
+    const updated = await User.findOneAndUpdate(
+      { ...target, ...statusFilter },
+      { $set: {
+        user_status: status,
+        user_status_reason: reason,
+        user_status_changed_at: new Date(),
+        user_status_changed_by: req.user._id
+      } },
+      { new: true, runValidators: true }
+    ).select('_id user_status user_status_reason user_status_changed_at user_status_changed_by leader_regd_mobile_no fcm_token');
+
+    if (!updated) {
+      const current = await User.findOne(target).select('user_status').lean();
+      if (!current) return res.status(404).json({ message: 'User not found' });
+      if ((current.user_status ?? 'active') === status) {
+        return res.json({ user_id: current._id, user_status: status, changed: false });
+      }
+      const message = ['blocked', 'suspended', 'suspend'].includes(current.user_status)
+        ? 'Permanently blocked accounts cannot be reactivated.'
+        : 'The account status changed. Refresh and try again.';
+      return res.status(409).json({ message });
+    }
+
+    const notification = await notificationService.notifyUser({
+      user: updated,
+      title: 'Account status updated',
+      body: STATUS_MESSAGES[status],
+      type: 'user_status',
+      data: { user_status: status, reason }
+    });
+    return res.json({
+      user_id: updated._id,
+      user_status: updated.user_status,
+      user_status_reason: updated.user_status_reason,
+      user_status_changed_at: updated.user_status_changed_at,
+      changed: true,
+      notification_saved: Boolean(notification)
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.sendWarning = async (req, res, next) => {
+  try {
+    const message = typeof req.body.message === 'string' ? req.body.message.trim() : '';
+    if (!message || [...message].length > 50) {
+      return res.status(400).json({ message: 'Warning must contain 1 to 50 characters' });
+    }
+
+    const user = await User.findOne(moderationTarget(req))
+      .select('_id leader_regd_mobile_no fcm_token');
+    if (!user) return res.status(404).json({ message: 'User not found' });
+
+    const notification = await notificationService.notifyUser({
+      user, title: 'Message from your admin', body: message, type: 'user_warning'
+    });
+    if (!notification) return res.status(503).json({ message: 'Warning could not be saved' });
+    return res.status(201).json({ notification_id: notification._id });
+  } catch (err) {
+    next(err);
+  }
+};

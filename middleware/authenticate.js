@@ -8,6 +8,8 @@ module.exports = async function authenticate(req, res, next) {
   try {
     const method = req.method;
     const user_type = req.user_type;
+    let user_email_id;
+    let leader_regd_mobile_no;
 
     console.log('authenticate: Req.User_Type received: ', user_type, ' Method: ', method);
 
@@ -57,6 +59,9 @@ module.exports = async function authenticate(req, res, next) {
       return res.status(404).json({ message: 'Invalid User Email Id..Please check and retry!' });
     }
     
+    const statusError = User.getAccountStatusError(user);
+    if (statusError) return res.status(403).json(statusError);
+
     // Attach user to request
     req.user = user;
     console.log('authenticate: Returning req.user_type: ', req.user_type);
