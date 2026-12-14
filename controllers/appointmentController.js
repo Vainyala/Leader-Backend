@@ -1,2384 +1,460 @@
-
 const Appointment = require('../models/Appointment');
 const AuditLog = require('../models/auditLog');
-const logger = require('../utils/logger');
-const getDynamicQuery = require('../utils/getDynamicQuery');
 const User = require('../models/User');
 const notificationService = require('../services/notificationService');
 
+const profileFields = ['name', 'user_email_id', 'mobile', 'fh_name', 'address', 'city',
+  'district', 'state', 'pincode', 'post_office'];
+const eligibleStatus = { $in: ['active', null] };
+const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+const isAdmin = (req) => req.user_type === 'admin';
+const sameId = (first, second) => String(first) === String(second);
 
-// ============================================================
-// Allowed Appointment Statuses
-// ============================================================
+function fail(status, message) {
+  throw Object.assign(new Error(message), { appointmentStatus: status });
+}
 
-const STATUS_VALUES = [
-  'Open',
-  'In Progress',
-  'Rejected',
-  'Resolved',
-  'Cancelled'
-];
-
-
-// ============================================================
-// CREATE APPOINTMENT
-// ============================================================
-
-exports.createAppointment = async (req, res, next) => {
-
-  try {
-
-    console.log(
-      'Request Body:',
-      req.body
-    );
-
-
-    // ----------------------------------------------------------
-    // Remove regn_no from request so user cannot manually set it
-    // ----------------------------------------------------------
-
-    const {
-      regn_no,
-      status,
-      ...safeData
-    } = req.body;
-
-
-    const {
-      user_type
-    } = req;
-
-
-    console.log(
-      'User Type received from authenticate:',
-      user_type
-    );
-
-
-    // ----------------------------------------------------------
-    // Admin cannot create appointment
-    // ----------------------------------------------------------
-
-    if (user_type === 'admin') {
-
-      console.log(
-        'createAppointment -> user_type: admin: Request cant be created'
-      );
-
-      return res.status(403).json({
-        status: 'error',
-        message:
-          'Oops! Login as Normal User to Raise a Request.'
-      });
-    }
-
-
-    // ----------------------------------------------------------
-    // Create appointment
-    //
-    // status is intentionally not taken from frontend.
-    // Model will automatically set status = Open.
-    // ----------------------------------------------------------
-
-    const newEntry =
-      new Appointment(safeData);
-
-
-    await newEntry.save();
-
-
-    // ----------------------------------------------------------
-    // Send notification
-    // ----------------------------------------------------------
-
+function route(handler) {
+  return async (req, res, next) => {
     try {
-
-      const user =
-        await User.findOne({
-          leader_regd_mobile_no:
-            newEntry.leader_regd_mobile_no,
-          user_email_id:
-            newEntry.user_email_id
-        });
-
-
-      if (user) {
-
-        await notificationService.notifyUser({
-
-          user: user,
-          reference_id: newEntry.regn_no,
-
-          title:
-            'Appointment Submitted',
-
-          body:
-            `Your appointment ${newEntry.regn_no} has been submitted successfully.`,
-
-          type:
-            'appointment'
-        });
+      return await handler(req, res);
+    } catch (err) {
+      if (err.appointmentStatus) return res.status(err.appointmentStatus).json({ error: err.message });
+      if (err.name === 'VersionError' || err.name === 'DocumentNotFoundError') {
+        return res.status(409).json({ error: 'Appointment changed. Reload it and try again.' });
       }
-
-    } catch (notifErr) {
-
-      console.warn(
-        'Notification failed (non-blocking):',
-        notifErr.message
-      );
+      if (err.name === 'ValidationError') return res.status(400).json({ error: err.message });
+      return next(err);
     }
+  };
+}
 
+function cleanText(value, field, max = 250) {
+  if (typeof value !== 'string' || value.trim().length > max) {
+    fail(400, field + ' must be text up to ' + max + ' characters');
+  }
+  return value.trim();
+}
 
-    // ----------------------------------------------------------
-    // Audit Log
-    // ----------------------------------------------------------
+function accountSnapshot(user) {
+  return {
+    user_id: user._id,
+    ...Object.fromEntries(profileFields.map((field) => [field, user[field]]))
+  };
+}
 
+function requestDetails(body) {
+  const request_for = body.request_for ?? 'self';
+  if (request_for === 'self') return { request_for, beneficiary: undefined };
+  if (request_for !== 'other' || !body.beneficiary || Array.isArray(body.beneficiary) ||
+      typeof body.beneficiary !== 'object') {
+    fail(400, 'For request_for=other, supply a beneficiary object');
+  }
+  const beneficiary = {};
+  for (const field of profileFields) {
+    if (hasOwn(body.beneficiary, field)) {
+      const value = body.beneficiary[field];
+      if ((field === 'user_email_id' || field === 'mobile') && value == null) continue;
+      beneficiary[field] = cleanText(value, 'beneficiary.' + field);
+    }
+  }
+  if (!beneficiary.name) fail(400, 'Beneficiary name is required');
+  if (beneficiary.user_email_id && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(beneficiary.user_email_id)) {
+    fail(400, 'Beneficiary email is invalid');
+  }
+  if (beneficiary.mobile && !/^\+?\d{7,15}$/.test(beneficiary.mobile.replace(/[\s().-]/g, ''))) {
+    fail(400, 'Beneficiary phone number is invalid');
+  }
+  if (!beneficiary.user_email_id) delete beneficiary.user_email_id;
+  if (!beneficiary.mobile) delete beneficiary.mobile;
+  return { request_for, beneficiary };
+}
+
+function parseTime(value, field) {
+  const parts = typeof value === 'string' && /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/.exec(value);
+  if (!parts) fail(400, field + ' must be an ISO date and time with a timezone');
+  const date = new Date(parts[1] + 'T00:00:00Z');
+  const time = new Date(value);
+  if (!Number.isFinite(+date) || date.toISOString().slice(0, 10) !== parts[1] ||
+      !Number.isFinite(+time)) {
+    fail(400, field + ' is not a valid date and time');
+  }
+  return time;
+}
+
+function meetingDetails(body, existing = {}) {
+  const starts_at = hasOwn(body, 'starts_at') ? parseTime(body.starts_at, 'starts_at') : existing.starts_at;
+  const ends_at = hasOwn(body, 'ends_at') ? parseTime(body.ends_at, 'ends_at') : existing.ends_at;
+  if (!starts_at || !ends_at || starts_at <= new Date() || ends_at <= starts_at) {
+    fail(400, 'Provide a future start time and an end time after it');
+  }
+  const meeting_type = body.meeting_type ?? existing.meeting_type ?? 'in_person';
+  if (!['in_person', 'online'].includes(meeting_type)) fail(400, 'Invalid meeting_type');
+
+  const meeting_title = cleanText(body.meeting_title ?? existing.meeting_title ?? '', 'meeting_title');
+  const meeting_location = cleanText(
+    body.meeting_location ?? existing.meeting_location ?? '', 'meeting_location'
+  );
+  const meeting_purpose = cleanText(
+    body.meeting_purpose ?? existing.meeting_purpose ?? '', 'meeting_purpose', 4000
+  );
+  if (!meeting_title) fail(400, 'Meeting title is required');
+  if (meeting_type === 'in_person' && !meeting_location) fail(400, 'Meeting location is required');
+
+  return {
+    starts_at, ends_at, meeting_type, meeting_title, meeting_location, meeting_purpose,
+    req_meeting_date: hasOwn(body, 'starts_at') ? body.starts_at.slice(0, 10) : existing.req_meeting_date
+  };
+}
+
+function directoryScope(req) {
+  return {
+    leader_regd_mobile_no: req.user.leader_regd_mobile_no,
+    user_email_id: { $ne: req.appointmentAdminEmail },
+    user_type: { $ne: 'admin' },
+    user_status: eligibleStatus
+  };
+}
+
+async function resolveGuests(req, suppliedIds) {
+  if (!isAdmin(req)) {
+    if (suppliedIds !== undefined && (!Array.isArray(suppliedIds) || suppliedIds.length)) {
+      fail(403, 'Users can only invite their own admin');
+    }
+    const admin = await User.findOne({
+      leader_regd_mobile_no: req.user.leader_regd_mobile_no,
+      user_email_id: req.appointmentAdminEmail,
+      user_status: eligibleStatus
+    });
+    if (!admin) fail(409, 'An active admin account is required for this leader');
+    return [admin];
+  }
+
+  if (suppliedIds === undefined) return [];
+  if (!Array.isArray(suppliedIds) ||
+      suppliedIds.some((id) => typeof id !== 'string' || !/^[a-f\d]{24}$/i.test(id))) {
+    fail(400, 'guest_user_ids must be an array of user IDs');
+  }
+  const ids = [...new Set(suppliedIds.map((id) => id.toLowerCase()))];
+  const guests = await User.find({ ...directoryScope(req), _id: { $in: ids } });
+  if (guests.length !== ids.length) fail(400, 'All guests must be active users registered under this leader');
+  const byId = new Map(guests.map((guest) => [String(guest._id), guest]));
+  return ids.map((id) => byId.get(id));
+}
+
+function guestSnapshots(users) {
+  return users.map((user) => ({ user_id: user._id, name: user.name, status: 'Pending' }));
+}
+
+// The OAuth implementation stays in appointmentMeetingService for later use.
+function configureMeeting(body, details, existing = {}) {
+  if (hasOwn(body, 'google_meet') && typeof body.google_meet !== 'boolean') {
+    fail(400, 'google_meet must be true or false');
+  }
+  if (body.google_meet && details.meeting_type !== 'online') {
+    fail(400, 'Google Meet requires an online appointment');
+  }
+  const enabled = details.meeting_type === 'online' && (body.google_meet ?? existing.has_google_meet);
+  const hasLink = hasOwn(body, 'meet_link');
+  if (!enabled) {
+    if (hasLink) fail(400, 'Enable Google Meet on an online appointment to supply meet_link');
+    return { has_google_meet: false, meet_link: undefined, meet_space: undefined, meet_code: undefined };
+  }
+  if (!hasLink && existing.meet_code) return { has_google_meet: true };
+
+  const link = cleanText(hasLink ? body.meet_link : existing.meet_link ?? '', 'meet_link', 2048);
+  let url;
+  try {
+    url = new URL(link);
+  } catch {
+    fail(400, 'Enter a valid Google Meet URL in meet_link');
+  }
+  if (url.origin !== 'https://meet.google.com' || url.username || url.password ||
+      !/^\/[a-z]{3}-[a-z]{4}-[a-z]{3}\/?$/i.test(url.pathname)) {
+    fail(400, 'Enter a valid Google Meet URL in meet_link');
+  }
+  return { has_google_meet: true, meet_link: url.href, meet_space: undefined, meet_code: undefined };
+}
+
+function scope(req) {
+  const filter = { leader_regd_mobile_no: req.user.leader_regd_mobile_no };
+  if (!isAdmin(req)) {
+    filter.$or = [
+      { requested_by: { $exists: false }, user_email_id: req.user.user_email_id },
+      { 'requested_by.user_id': req.user._id },
+      { 'guests.user_id': req.user._id }
+    ];
+  }
+  return filter;
+}
+
+function byRegistration(req, regnNo) {
+  if (typeof regnNo !== 'string' || !/^appmnt\d+$/.test(regnNo)) {
+    fail(400, 'A valid regn_no is required');
+  }
+  return { ...scope(req), regn_no: regnNo };
+}
+
+function statusFilter(req) {
+  const filter = scope(req);
+  const status = req.query.status;
+  if (status === undefined || status === '') return filter;
+  if (!Appointment.STATUS_VALUES.includes(status)) fail(400, 'Invalid appointment status');
+
+  if (isAdmin(req)) return { ...filter, status };
+
+  return {
+    ...filter,
+    $and: [{
+      $or: [
+        { requested_by: { $exists: false }, status },
+        { 'requested_by.user_id': req.user._id, status },
+        { guests: { $elemMatch: { user_id: req.user._id, status } } }
+      ]
+    }]
+  };
+}
+
+function publicAppointment(appointment, req) {
+  const result = appointment.toObject();
+  delete result.meet_code;
+  delete result.meet_space;
+  delete result.meet_link;
+  const myGuest = result.guests?.find((guest) => sameId(guest.user_id, req.user._id));
+  if (result.requested_by) result.my_rsvp_status = myGuest?.status ?? null;
+
+  if (!isAdmin(req) && myGuest && !sameId(result.requested_by?.user_id, req.user._id)) {
+    result.status = myGuest.status;
+    result.guests = [myGuest];
+    result.requested_by = { name: result.requested_by.name };
+    delete result.beneficiary;
+    for (const field of ['user_email_id', 'applicant_name', 'applicant_mobile', 'fh_name', 'address',
+      'pincode', 'post_office', 'district', 'state', 'device_ip_number']) {
+      delete result[field];
+    }
+  }
+  return result;
+}
+
+async function audit(req, appointment, action) {
+  try {
     await AuditLog.create({
-
-      user_id:
-        req.user.userId,
-
-      action:
-        'CREATE_APPOINTMENT',
-
-      field:
-        'regn_no',
-
-      leader_regd_mobile_no:
-        newEntry.leader_regd_mobile_no,
-
-      timestamp:
-        new Date()
+      user_id: String(req.user._id), action, field: 'regn_no',
+      leader_regd_mobile_no: appointment.leader_regd_mobile_no
     });
-
-
-    // ----------------------------------------------------------
-    // Response
-    // ----------------------------------------------------------
-
-    const result = {
-
-      message:
-        'Congrats! Your Appointment Request registered successfully',
-
-      regn_no:
-        newEntry.regn_no,
-
-      status:
-        newEntry.status
-    };
-
-
-    return res.status(201).json(
-      result
-    );
-
-
   } catch (err) {
-
-    logger.error(
-      `Appointment creation failed: ${err.message}`
-    );
-
-
-    return res.status(500).json({
-
-      error:
-        'Server error',
-
-      details:
-        err.message,
-
-      requestId:
-        req.headers['x-request-id'] || 'N/A'
-    });
+    console.warn('Appointment audit failed:', err.name);
   }
-};
+}
 
-
-// ============================================================
-// FIND APPOINTMENT
-// ============================================================
-
-exports.findAppointment = async (
-  req,
-  res
-) => {
-
-  try {
-
-    console.log(
-      'findAppointment: Request Query:',
-      req.query
-    );
-
-
-    const {
-      leader_regd_mobile_no,
-      user_email_id,
-      regn_no
-    } = req.query;
-
-
-    const {
-      user_type
-    } = req;
-
-
-    console.log(
-      'User Type received from authenticate:',
-      user_type
-    );
-
-
-    const query =
-      getDynamicQuery(
-        user_type,
-        leader_regd_mobile_no,
-        user_email_id
-      );
-
-
-    if (!query) {
-
-      return res.status(403).json({
-        message:
-          'Unauthorized user type'
-      });
-    }
-
-
-    const finalQuery = {
-      ...query,
-      regn_no
-    };
-
-
-    console.log(
-      'Final Query:',
-      finalQuery
-    );
-
-
-    const appointment =
-      await Appointment
-        .findOne(finalQuery)
-        .sort({
-          createdAt: -1
-        });
-
-
-    if (!appointment) {
-
-      return res.status(404).json({
-        error:
-          'Appointment not found'
-      });
-    }
-
-
-    return res.status(200).json(
-      appointment
-    );
-
-
-  } catch (err) {
-
-    logger.error(
-      `Finding Appointment failed: ${err.message}`
-    );
-
-
-    return res.status(500).json({
-      error:
-        'Server error'
-    });
+async function invite(appointment, guests, title) {
+  const delivery = { notifications_failed: 0, emails_failed: 0 };
+  for (let index = 0; index < guests.length; index += 25) {
+    await Promise.all(guests.slice(index, index + 25).map(async (user) => {
+      const [notification] = await Promise.allSettled([notificationService.notifyUser({
+        user, title, body: 'Open LeaderApp to view appointment ' + appointment.regn_no,
+        type: 'appointment', reference_id: appointment.regn_no
+      })]);
+      if (notification.status === 'rejected' || !notification.value) delivery.notifications_failed++;
+    }));
   }
-};
+  return delivery;
+}
 
+exports.listEligibleGuests = route(async (req, res) => {
+  if (!isAdmin(req)) fail(403, 'Only the admin can browse the guest list');
+  const q = cleanText(req.query.q ?? '', 'q', 100);
+  const page = Number(req.query.page ?? 1);
+  if (!Number.isSafeInteger(page) || page < 1 || page > 100000) fail(400, 'Invalid page');
+  const filter = directoryScope(req);
+  if (q) filter.name = { $regex: q.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g, '\\$&'), $options: 'i' };
+  const users = await User.find(filter).select('name').sort({ name: 1, _id: 1 })
+    .skip((page - 1) * 50).limit(51).lean();
+  return res.json({ users: users.slice(0, 50), page, has_more: users.length > 50 });
+});
 
-// ============================================================
-// GET ALL APPOINTMENTS
-// ============================================================
+exports.createAppointment = route(async (req, res) => {
+  const body = req.body ?? {};
+  const request = requestDetails(body);
+  const person = request.beneficiary ?? accountSnapshot(req.user);
+  const details = meetingDetails(body);
+  const guests = await resolveGuests(req, body.guest_user_ids);
+  const meet = configureMeeting(body, details);
+  if (details.starts_at <= new Date()) fail(409, 'The meeting start time has passed');
 
-exports.getAllAppointments = async (
-  req,
-  res,
-  next
-) => {
+  const appointment = await Appointment.create({
+    ...request, ...details, ...meet,
+    leader_regd_mobile_no: req.user.leader_regd_mobile_no,
+    user_email_id: req.user.user_email_id,
+    requested_by: accountSnapshot(req.user),
+    applicant_name: person.name,
+    applicant_mobile: person.mobile,
+    fh_name: person.fh_name,
+    address: person.address,
+    pincode: person.pincode,
+    district: person.district,
+    state: person.state,
+    post_office: person.post_office,
+    guests: guestSnapshots(guests),
+    status: 'Pending',
+    details_locked: false
+  });
+  const [delivery] = await Promise.all([
+    invite(appointment, guests, isAdmin(req) ? 'Appointment invitation' : 'New appointment request'),
+    audit(req, appointment, 'CREATE_APPOINTMENT')
+  ]);
+  return res.status(201).json({ ...publicAppointment(appointment, req), delivery });
+});
 
-  try {
+exports.getAllAppointments = route(async (req, res) => {
+  const entries = await Appointment.find(statusFilter(req)).sort({ createdAt: -1 });
+  return res.json(entries.map((entry) => publicAppointment(entry, req)));
+});
 
-    const {
-      leader_regd_mobile_no,
-      user_email_id
-    } = req.query;
+exports.findAppointment = route(async (req, res) => {
+  const entry = await Appointment.findOne(byRegistration(req, req.query.regn_no));
+  if (!entry) fail(404, 'Appointment not found');
+  return res.json(publicAppointment(entry, req));
+});
 
+exports.countAllAppointments = route(async (req, res) => {
+  const count = await Appointment.countDocuments(scope(req));
+  return res.json({ message: 'Request Type: Appointments', count });
+});
 
-    const {
-      user_type
-    } = req;
+exports.countAllAppointmentsbyStatus = route(async (req, res) => {
+  const count = await Appointment.countDocuments(statusFilter(req));
+  const suffix = req.query.status ? ', Status: ' + req.query.status : '';
+  return res.json({ message: 'Request Type: Appointments' + suffix, count });
+});
 
+exports.updateAppointment = route(async (req, res) => {
+  const body = req.body ?? {};
+  const appointment = await Appointment.findOne(byRegistration(req, body.regn_no))
+    .select('+meet_code +meet_space +meet_link');
+  if (!appointment) fail(404, 'Appointment not found');
 
-    const query =
-      getDynamicQuery(
-        user_type,
-        leader_regd_mobile_no,
-        user_email_id
-      );
-
-
-    if (!query) {
-
-      return res.status(403).json({
-        message:
-          'Unauthorized user type'
-      });
+  if (!appointment.requested_by) {
+    if (!isAdmin(req)) fail(403, 'Only the admin can edit this older appointment');
+    const fields = ['applicant_mobile', 'applicant_name', 'fh_name', 'address', 'pincode',
+      'post_office', 'district', 'state', 'req_meeting_date', 'appr_meeting_date',
+      'appr_meeting_time', 'meeting_purpose', 'action_taken_comments'];
+    for (const field of fields) {
+      if (hasOwn(body, field)) appointment[field] = cleanText(body[field], field, 4000);
     }
-
-
-    console.log(
-      'getAllAppointments: Dynamic Query:',
-      query
-    );
-
-
-    const entries =
-      await Appointment
-        .find(query)
-        .sort({
-          createdAt: -1
-        });
-
-
-    console.log(
-      'Total # Documents found:',
-      entries.length
-    );
-
-
-    return res.status(200).json(
-      entries
-    );
-
-
-  } catch (err) {
-
-    logger.error(
-      `Fetching Appointments failed: ${err.message}`
-    );
-
-
-    return next(err);
+    if (hasOwn(body, 'status')) {
+      if (!Appointment.STATUS_VALUES.includes(body.status)) fail(400, 'Invalid appointment status');
+      appointment.status = body.status;
+    }
+    appointment.updated_by = req.user.user_email_id;
+    await appointment.save();
+    const user = await User.findOne({
+      leader_regd_mobile_no: appointment.leader_regd_mobile_no,
+      user_email_id: appointment.user_email_id
+    }).catch(() => null);
+    await Promise.all([
+      audit(req, appointment, 'UPDATE_APPOINTMENT'),
+      notificationService.notifyUser({
+        user,
+        title: body.action_taken_comments ? 'New Comment Added' : 'Appointment Updated',
+        body: 'Appointment ' + appointment.regn_no + ' is ' + appointment.status,
+        type: 'appointment_update',
+        reference_id: appointment.regn_no
+      })
+    ]);
+    return res.json(publicAppointment(appointment, req));
   }
-};
 
-
-// ============================================================
-// UPDATE APPOINTMENT
-// ============================================================
-
-exports.updateAppointment = async (
-  req,
-  res,
-  next
-) => {
-
-  try {
-
-    const {
-      user_type
-    } = req;
-
-
-    console.log(
-      'User Type received from authenticate:',
-      user_type
-    );
-
-
-    // ----------------------------------------------------------
-    // Normal user cannot update
-    // ----------------------------------------------------------
-
-    if (user_type === 'user') {
-
-      console.log(
-        'updateAppointment -> user_type: user: Edit action forbidden.'
-      );
-
-
-      return res.status(403).json({
-        error:
-          'Oops! You are not authorized to Edit Request.'
-      });
-    }
-
-
-    // ----------------------------------------------------------
-    // Extract identifiers
-    // ----------------------------------------------------------
-
-    const {
-      leader_regd_mobile_no,
-      user_email_id,
-      regn_no,
-      ...updatePayload
-    } = req.body;
-
-
-    if (
-      !leader_regd_mobile_no ||
-      !user_email_id ||
-      !regn_no
-    ) {
-
-      return res.status(400).json({
-        error:
-          'Missing required body parameters'
-      });
-    }
-
-
-    console.log(
-      'Update Filter:',
-      {
-        leader_regd_mobile_no,
-        regn_no
-      }
-    );
-
-
-    console.log(
-      'Update Payload:',
-      updatePayload
-    );
-
-
-    // ----------------------------------------------------------
-    // Validate status
-    // ----------------------------------------------------------
-
-    if (
-      updatePayload.status &&
-      !STATUS_VALUES.includes(
-        updatePayload.status
-      )
-    ) {
-
-      return res.status(400).json({
-
-        error:
-          'Invalid appointment status',
-
-        allowed_statuses:
-          STATUS_VALUES
-      });
-    }
-
-
-    // ----------------------------------------------------------
-    // Update Appointment
-    // ----------------------------------------------------------
-
-    const updated =
-      await Appointment.findOneAndUpdate(
-
-        {
-          leader_regd_mobile_no,
-          regn_no
-        },
-
-        {
-          $set:
-            updatePayload
-        },
-
-        {
-          new: true,
-          runValidators: true
-        }
-      );
-
-
-    // ----------------------------------------------------------
-    // Check appointment exists BEFORE using updated
-    // ----------------------------------------------------------
-
-    if (!updated) {
-
-      return res.status(404).json({
-        error:
-          'Appointment not found with given identifiers'
-      });
-    }
-
-
-    // ----------------------------------------------------------
-    // Send notification
-    // ----------------------------------------------------------
-
-    try {
-
-      const user =
-        await User.findOne({
-          leader_regd_mobile_no:
-            updated.leader_regd_mobile_no,
-          user_email_id:
-            updated.user_email_id
-        });
-
-
-      if (user) {
-
-        let title =
-          'Appointment Updated';
-
-        let body =
-          `Your Appointment ${updated.regn_no} has been updated`;
-
-
-        // ------------------------------------------------------
-        // Status-specific notification
-        // ------------------------------------------------------
-
-        if (
-          updated.status === 'Open'
-        ) {
-
-          title =
-            'Appointment Open';
-
-          body =
-            `Your Appointment ${updated.regn_no} is open`;
-        }
-
-
-        if (
-          updated.status === 'In Progress'
-        ) {
-
-          title =
-            'Appointment In Progress';
-
-          body =
-            `Your Appointment ${updated.regn_no} is now in progress`;
-        }
-
-
-        if (
-          updated.status === 'Rejected'
-        ) {
-
-          title =
-            'Appointment Rejected';
-
-          body =
-            `Your Appointment ${updated.regn_no} has been rejected`;
-        }
-
-
-        if (
-          updated.status === 'Resolved'
-        ) {
-
-          title =
-            'Appointment Resolved';
-
-          body =
-            `Your Appointment ${updated.regn_no} has been resolved`;
-        }
-
-
-        if (
-          updated.status === 'Cancelled'
-        ) {
-
-          title =
-            'Appointment Cancelled';
-
-          body =
-            `Your Appointment ${updated.regn_no} has been cancelled`;
-        }
-
-
-        // ------------------------------------------------------
-        // Admin comment notification
-        // ------------------------------------------------------
-
-        if (
-          req.body.action_taken_comments
-        ) {
-
-          title =
-            'New Comment Added';
-
-          body =
-            `Admin added a comment on appointment ${updated.regn_no}`;
-        }
-
-
-        await notificationService.notifyUser({
-
-          user: user,
-          reference_id: updated.regn_no,
-
-          title,
-
-          body,
-
-          type:
-            'appointment_update'
-        });
-      }
-
-    } catch (notifErr) {
-
-      console.warn(
-        'Notification failed (non-blocking):',
-        notifErr.message
-      );
-    }
-
-
-    // ----------------------------------------------------------
-    // Audit Log
-    // ----------------------------------------------------------
-
-    await AuditLog.create({
-
-      user_id:
-        req.user.userId,
-
-      action:
-        'UPDATE_APPOINTMENT',
-
-      field:
-        'regn_no',
-
-      leader_regd_mobile_no:
-        updated.leader_regd_mobile_no,
-
-      timestamp:
-        new Date()
-    });
-
-
-    // ----------------------------------------------------------
-    // Response
-    // ----------------------------------------------------------
-
-    const result = {
-
-      message:
-        'Congrats! Appointment details updated successfully',
-
-      regn_no:
-        updated.regn_no,
-
-      status:
-        updated.status
-    };
-
-
-    return res.status(200).json(
-      result
-    );
-
-
-  } catch (err) {
-
-    logger.error(
-      `Appointment update failed: ${err.message}`
-    );
-
-
-    return next(err);
+  if (!sameId(appointment.requested_by.user_id, req.user._id)) fail(403, 'Only the requester can edit details');
+  if (hasOwn(body, 'status')) fail(400, 'Use PATCH /status to respond to an invitation');
+  if (appointment.details_locked || appointment.status !== 'Pending' || appointment.starts_at <= new Date()) {
+    fail(409, 'Details can only be edited before any guest responds and before the meeting starts');
   }
-};
-
-
-// ============================================================
-// DELETE APPOINTMENT
-// ============================================================
-
-exports.deleteAppointment = async (
-  req,
-  res,
-  next
-) => {
-
-  try {
-
-    const {
-      user_type
-    } = req;
-
-
-    console.log(
-      'deleteAppointment -> User Type received from authenticate:',
-      user_type
-    );
-
-
-    // ----------------------------------------------------------
-    // Normal user cannot delete
-    // ----------------------------------------------------------
-
-    if (user_type === 'user') {
-
-      return res.status(403).json({
-        error:
-          'Oops! You are not authorized to Delete Request.'
-      });
-    }
-
-
-    const {
-      leader_regd_mobile_no,
-      user_email_id,
-      regn_no
-    } = req.query;
-
-
-    console.log(
-      'Query Params:',
-      req.query
-    );
-
-
-    if (
-      !leader_regd_mobile_no ||
-      !user_email_id ||
-      !regn_no
-    ) {
-
-      return res.status(400).json({
-        error:
-          'Missing required Query parameters'
-      });
-    }
-
-
-    console.log(
-      'Delete Filter:',
-      {
-        leader_regd_mobile_no,
-        regn_no
-      }
-    );
-
-
-    const deleted =
-      await Appointment.findOneAndDelete({
-
-        leader_regd_mobile_no,
-
-        regn_no
-      });
-
-
-    if (!deleted) {
-
-      return res.status(404).json({
-        error:
-          'Appointment not found with given identifiers'
-      });
-    }
-
-
-    // ----------------------------------------------------------
-    // Audit Log
-    // ----------------------------------------------------------
-
-    await AuditLog.create({
-
-      user_id:
-        req.user.userId,
-
-      action:
-        'DELETE_APPOINTMENT',
-
-      field:
-        'regn_no',
-
-      // Fixed typo:
-      // laeder_regd_mobile_no ❌
-      // leader_regd_mobile_no ✅
-
-      leader_regd_mobile_no:
-        deleted.leader_regd_mobile_no,
-
-      timestamp:
-        new Date()
-    });
-
-
-    return res.status(200).json({
-
-      message:
-        'Appointment deleted successfully',
-
-      regn_no:
-        deleted.regn_no
-    });
-
-
-  } catch (err) {
-
-    logger.error(
-      `Appointment deletion failed: ${err.message}`
-    );
-
-
-    return next(err);
+  const existingBeneficiary = appointment.beneficiary?.toObject();
+  const request = hasOwn(body, 'request_for') || hasOwn(body, 'beneficiary')
+    ? requestDetails({
+      request_for: hasOwn(body, 'request_for') ? body.request_for : appointment.request_for,
+      beneficiary: hasOwn(body, 'beneficiary') ? body.beneficiary : existingBeneficiary
+    })
+    : { request_for: appointment.request_for, beneficiary: existingBeneficiary };
+  const details = meetingDetails(body, appointment);
+  const guestsChanged = hasOwn(body, 'guest_user_ids');
+  const oldGuestIds = appointment.guests.map((guest) => guest.user_id);
+  const guests = guestsChanged ? await resolveGuests(req, body.guest_user_ids) : await User.find({
+    leader_regd_mobile_no: req.user.leader_regd_mobile_no,
+    user_status: eligibleStatus,
+    _id: { $in: oldGuestIds }
+  });
+  const meet = configureMeeting(body, details, appointment);
+  if (appointment.starts_at <= new Date() || details.starts_at <= new Date()) {
+    fail(409, 'The meeting start time has passed');
   }
-};
+  const person = request.beneficiary ?? appointment.requested_by;
+  appointment.set({
+    ...request, ...details, ...meet,
+    applicant_name: person.name, applicant_mobile: person.mobile,
+    fh_name: person.fh_name, address: person.address, pincode: person.pincode,
+    district: person.district, state: person.state, post_office: person.post_office,
+    updated_by: req.user.user_email_id
+  });
+  if (guestsChanged) appointment.guests = guestSnapshots(guests);
+  await appointment.save();
+  const [delivery] = await Promise.all([
+    invite(appointment, guests, 'Appointment updated'),
+    audit(req, appointment, 'UPDATE_APPOINTMENT')
+  ]);
+  return res.json({ ...publicAppointment(appointment, req), delivery });
+});
 
+exports.updateStatus = route(async (req, res) => {
+  const { regn_no, status } = req.body ?? {};
+  if (!Appointment.RSVP_STATUSES.includes(status)) fail(400, 'Use Pending, Accepted, Rejected or Maybe');
+  const appointment = await Appointment.findOne(byRegistration(req, regn_no));
+  if (!appointment) fail(404, 'Appointment not found');
+  const guest = appointment.guests?.find((entry) => sameId(entry.user_id, req.user._id));
+  if (!guest) fail(403, 'Only invited guests can respond');
+  if (appointment.ends_at <= new Date()) fail(409, 'This meeting has ended');
+  if (guest.status === status) return res.json(publicAppointment(appointment, req));
 
-// ============================================================
-// COUNT ALL APPOINTMENTS
-// ============================================================
+  guest.status = status;
+  guest.responded_at = new Date();
+  appointment.details_locked = true;
+  const statuses = new Set(appointment.guests.map((entry) => entry.status));
+  appointment.status = statuses.size === 1 ? status : 'Pending';
+  await appointment.save();
+  await audit(req, appointment, 'RSVP_APPOINTMENT');
+  return res.json(publicAppointment(appointment, req));
+});
 
-exports.countAllAppointments = async (
-  req,
-  res,
-  next
-) => {
-
-  try {
-
-    const {
-      leader_regd_mobile_no,
-      user_email_id
-    } = req.query;
-
-
-    const {
-      user_type
-    } = req;
-
-
-    console.log(
-      'Query Params:',
-      req.query
-    );
-
-
-    if (
-      !leader_regd_mobile_no ||
-      !user_email_id
-    ) {
-
-      return res.status(400).json({
-        error:
-          'Missing required Query parameters'
-      });
-    }
-
-
-    const query =
-      getDynamicQuery(
-        user_type,
-        leader_regd_mobile_no,
-        user_email_id
-      );
-
-
-    if (!query) {
-
-      return res.status(403).json({
-        message:
-          'Unauthorized user type'
-      });
-    }
-
-
-    console.log(
-      'countAllAppointments -> Dynamic Query:',
-      query
-    );
-
-
-    const count =
-      await Appointment.countDocuments(
-        query
-      );
-
-
-    console.log(
-      'Total # Appointments found:',
-      count
-    );
-
-
-    return res.status(200).json({
-
-      message:
-        'Request Type: Appointments',
-
-      count
-    });
-
-
-  } catch (err) {
-
-    logger.error(
-      `Fetching Appointments failed: ${err.message}`
-    );
-
-
-    return next(err);
+exports.joinAppointment = route(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const appointment = await Appointment.findOne(byRegistration(req, req.query.regn_no))
+    .select('+meet_code +meet_space +meet_link');
+    console.log('Join appointment request:', req.query.regn_no, 'user:', req.user._id, 'appointment:', appointment);
+  if (!appointment) fail(404, 'Appointment not found');
+  const creator = sameId(appointment.requested_by?.user_id, req.user._id);
+  const guest = appointment.guests?.find((entry) => sameId(entry.user_id, req.user._id));
+  console.log('Join appointment:', appointment.regn_no, 'creator:', creator, 'guest:', guest?.status);
+  if (!creator && (!guest || guest.status === 'Rejected')) fail(403, 'Meeting access denied');
+  if (appointment.ends_at <= new Date()) fail(410, 'This meeting has ended');
+  if (!appointment.has_google_meet) fail(404, 'No Google Meet link available');
+  if (appointment.meet_link) {
+    return res.json({ provider: 'google_meet', meet_link: appointment.meet_link });
   }
-};
-
-
-// ============================================================
-// COUNT APPOINTMENTS BY STATUS
-// ============================================================
-
-exports.countAllAppointmentsbyStatus = async (
-  req,
-  res,
-  next
-) => {
-
-  try {
-
-    const {
-      user_type
-    } = req;
-
-
-    const {
-      leader_regd_mobile_no,
-      user_email_id,
-      status
-    } = req.query;
-
-
-    console.log(
-      'Query Params:',
-      req.query
-    );
-
-
-    if (
-      !leader_regd_mobile_no ||
-      !user_email_id ||
-      !status
-    ) {
-
-      return res.status(400).json({
-        error:
-          'Missing required Query parameters'
-      });
-    }
-
-
-    // ----------------------------------------------------------
-    // Validate status
-    // ----------------------------------------------------------
-
-    if (
-      !STATUS_VALUES.includes(status)
-    ) {
-
-      return res.status(400).json({
-
-        error:
-          'Invalid appointment status',
-
-        allowed_statuses:
-          STATUS_VALUES
-      });
-    }
-
-
-    const query =
-      getDynamicQuery(
-        user_type,
-        leader_regd_mobile_no,
-        user_email_id
-      );
-
-
-    if (!query) {
-
-      return res.status(403).json({
-        message:
-          'Unauthorized user type'
-      });
-    }
-
-
-    const finalQuery = {
-      ...query,
-      status
-    };
-
-
-    console.log(
-      'Final Query:',
-      finalQuery
-    );
-
-
-    const count =
-      await Appointment.countDocuments(
-        finalQuery
-      );
-
-
-    console.log(
-      'Total Appointments found:',
-      count
-    );
-
-
-    return res.status(200).json({
-
-      message:
-        `Request Type: Appointments, Status: ${status}`,
-
-      count
-    });
-
-
-  } catch (err) {
-
-    logger.error(
-      `Fetching Appointments failed: ${err.message}`
-    );
-
-
-    return next(err);
-  }
-};
-
-
-// ============================================================
-// GET ALL APPOINTMENTS BY STATUS
-// ============================================================
-
-exports.getAllAppointmentsbyStatus = async (
-  req,
-  res,
-  next
-) => {
-
-  try {
-
-    const {
-      user_type
-    } = req;
-
-
-    const {
-      leader_regd_mobile_no,
-      user_email_id,
-      status
-    } = req.query;
-
-
-    console.log(
-      'Query Params:',
-      req.query
-    );
-
-
-    if (
-      !leader_regd_mobile_no ||
-      !user_email_id ||
-      !status
-    ) {
-
-      return res.status(400).json({
-        error:
-          'Missing required Query parameters'
-      });
-    }
-
-
-    // ----------------------------------------------------------
-    // Validate status
-    // ----------------------------------------------------------
-
-    if (
-      !STATUS_VALUES.includes(status)
-    ) {
-
-      return res.status(400).json({
-
-        error:
-          'Invalid appointment status',
-
-        allowed_statuses:
-          STATUS_VALUES
-      });
-    }
-
-
-    const query =
-      getDynamicQuery(
-        user_type,
-        leader_regd_mobile_no,
-        user_email_id
-      );
-
-
-    if (!query) {
-
-      return res.status(403).json({
-        message:
-          'Unauthorized user type'
-      });
-    }
-
-
-    const finalQuery = {
-      ...query,
-      status
-    };
-
-
-    console.log(
-      'Final Query:',
-      finalQuery
-    );
-
-
-    const entries =
-      await Appointment
-        .find(finalQuery)
-        .sort({
-          createdAt: -1
-        });
-
-
-    console.log(
-      'Total Appointments found:',
-      entries.length
-    );
-
-
-    return res.status(200).json(
-      entries
-    );
-
-
-  } catch (err) {
-
-    logger.error(
-      `Fetching Appointments failed: ${err.message}`
-    );
-    return next(err);
-  }
-};
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-// const Appointment = require('../models/Appointment');
-// const AuditLog = require('../models/auditLog');
-// const logger = require('../utils/logger');
-// const getDynamicQuery = require('../utils/getDynamicQuery');
-// const User = require('../models/User');
-// const notificationService = require('../services/notificationService');
-
-
-// // ============================================================
-// // Allowed Appointment Statuses
-// // ============================================================
-
-// const STATUS_VALUES = [
-//   'Open',
-//   'In Progress',
-//   'Rejected',
-//   'Resolved',
-//   'Cancelled'
-// ];
-
-
-// // ============================================================
-// // CREATE APPOINTMENT
-// // ============================================================
-
-// exports.createAppointment = async (req, res, next) => {
-
-//   try {
-
-//     console.log(
-//       'Request Body:',
-//       req.body
-//     );
-
-
-//     // ----------------------------------------------------------
-//     // Remove regn_no from request so user cannot manually set it
-//     // ----------------------------------------------------------
-
-//     const {
-//       regn_no,
-//       status,
-//       ...safeData
-//     } = req.body;
-
-
-//     const {
-//       user_type
-//     } = req;
-
-
-//     console.log(
-//       'User Type received from authenticate:',
-//       user_type
-//     );
-
-
-//     // ----------------------------------------------------------
-//     // Admin cannot create appointment
-//     // ----------------------------------------------------------
-
-//     if (user_type === 'admin') {
-
-//       console.log(
-//         'createAppointment -> user_type: admin: Request cant be created'
-//       );
-
-//       return res.status(403).json({
-//         status: 'error',
-//         message:
-//           'Oops! Login as Normal User to Raise a Request.'
-//       });
-//     }
-
-
-//     // ----------------------------------------------------------
-//     // Create appointment
-//     //
-//     // status is intentionally not taken from frontend.
-//     // Model will automatically set status = Open.
-//     // ----------------------------------------------------------
-
-//     const newEntry =
-//       new Appointment(safeData);
-
-
-//     await newEntry.save();
-
-
-//     // ----------------------------------------------------------
-//     // Send notification
-//     // ----------------------------------------------------------
-
-//     try {
-
-//       const user =
-//         await User.findOne({
-//           leader_regd_mobile_no:
-//             newEntry.leader_regd_mobile_no,
-//           user_email_id:
-//             newEntry.user_email_id
-//         });
-
-
-//       if (user?.fcm_token) {
-
-//         await notificationService.sendNotification({
-
-//           token:
-//             user.fcm_token,
-
-//           title:
-//             'Appointment Submitted',
-
-//           body:
-//             `Your appointment ${newEntry.regn_no} has been submitted successfully.`,
-
-//           type:
-//             'appointment'
-//         });
-//       }
-
-//     } catch (notifErr) {
-
-//       console.warn(
-//         'Notification failed (non-blocking):',
-//         notifErr.message
-//       );
-//     }
-
-
-//     // ----------------------------------------------------------
-//     // Audit Log
-//     // ----------------------------------------------------------
-
-//     await AuditLog.create({
-
-//       user_id:
-//         req.user.userId,
-
-//       action:
-//         'CREATE_APPOINTMENT',
-
-//       field:
-//         'regn_no',
-
-//       leader_regd_mobile_no:
-//         newEntry.leader_regd_mobile_no,
-
-//       timestamp:
-//         new Date()
-//     });
-
-
-//     // ----------------------------------------------------------
-//     // Response
-//     // ----------------------------------------------------------
-
-//     const result = {
-
-//       message:
-//         'Congrats! Your Appointment Request registered successfully',
-
-//       regn_no:
-//         newEntry.regn_no,
-
-//       status:
-//         newEntry.status
-//     };
-
-
-//     return res.status(201).json(
-//       result
-//     );
-
-
-//   } catch (err) {
-
-//     logger.error(
-//       `Appointment creation failed: ${err.message}`
-//     );
-
-
-//     return res.status(500).json({
-
-//       error:
-//         'Server error',
-
-//       details:
-//         err.message,
-
-//       requestId:
-//         req.headers['x-request-id'] || 'N/A'
-//     });
-//   }
-// };
-
-
-// // ============================================================
-// // FIND APPOINTMENT
-// // ============================================================
-
-// exports.findAppointment = async (
-//   req,
-//   res
-// ) => {
-
-//   try {
-
-//     console.log(
-//       'findAppointment: Request Query:',
-//       req.query
-//     );
-
-
-//     const {
-//       leader_regd_mobile_no,
-//       user_email_id,
-//       regn_no
-//     } = req.query;
-
-
-//     const {
-//       user_type
-//     } = req;
-
-
-//     console.log(
-//       'User Type received from authenticate:',
-//       user_type
-//     );
-
-
-//     const query =
-//       getDynamicQuery(
-//         user_type,
-//         leader_regd_mobile_no,
-//         user_email_id
-//       );
-
-
-//     if (!query) {
-
-//       return res.status(403).json({
-//         message:
-//           'Unauthorized user type'
-//       });
-//     }
-
-
-//     const finalQuery = {
-//       ...query,
-//       regn_no
-//     };
-
-
-//     console.log(
-//       'Final Query:',
-//       finalQuery
-//     );
-
-
-//     const appointment =
-//       await Appointment
-//         .findOne(finalQuery)
-//         .sort({
-//           createdAt: -1
-//         });
-
-
-//     if (!appointment) {
-
-//       return res.status(404).json({
-//         error:
-//           'Appointment not found'
-//       });
-//     }
-
-
-//     return res.status(200).json(
-//       appointment
-//     );
-
-
-//   } catch (err) {
-
-//     logger.error(
-//       `Finding Appointment failed: ${err.message}`
-//     );
-
-
-//     return res.status(500).json({
-//       error:
-//         'Server error'
-//     });
-//   }
-// };
-
-
-// // ============================================================
-// // GET ALL APPOINTMENTS
-// // ============================================================
-
-// exports.getAllAppointments = async (
-//   req,
-//   res,
-//   next
-// ) => {
-
-//   try {
-
-//     const {
-//       leader_regd_mobile_no,
-//       user_email_id
-//     } = req.query;
-
-
-//     const {
-//       user_type
-//     } = req;
-
-
-//     const query =
-//       getDynamicQuery(
-//         user_type,
-//         leader_regd_mobile_no,
-//         user_email_id
-//       );
-
-
-//     if (!query) {
-
-//       return res.status(403).json({
-//         message:
-//           'Unauthorized user type'
-//       });
-//     }
-
-
-//     console.log(
-//       'getAllAppointments: Dynamic Query:',
-//       query
-//     );
-
-
-//     const entries =
-//       await Appointment
-//         .find(query)
-//         .sort({
-//           createdAt: -1
-//         });
-
-
-//     console.log(
-//       'Total # Documents found:',
-//       entries.length
-//     );
-
-
-//     return res.status(200).json(
-//       entries
-//     );
-
-
-//   } catch (err) {
-
-//     logger.error(
-//       `Fetching Appointments failed: ${err.message}`
-//     );
-
-
-//     return next(err);
-//   }
-// };
-
-
-// // ============================================================
-// // UPDATE APPOINTMENT
-// // ============================================================
-
-// exports.updateAppointment = async (
-//   req,
-//   res,
-//   next
-// ) => {
-
-//   try {
-
-//     const {
-//       user_type
-//     } = req;
-
-
-//     console.log(
-//       'User Type received from authenticate:',
-//       user_type
-//     );
-
-
-//     // ----------------------------------------------------------
-//     // Normal user cannot update
-//     // ----------------------------------------------------------
-
-//     if (user_type === 'user') {
-
-//       console.log(
-//         'updateAppointment -> user_type: user: Edit action forbidden.'
-//       );
-
-
-//       return res.status(403).json({
-//         error:
-//           'Oops! You are not authorized to Edit Request.'
-//       });
-//     }
-
-
-//     // ----------------------------------------------------------
-//     // Extract identifiers
-//     // ----------------------------------------------------------
-
-//     const {
-//       leader_regd_mobile_no,
-//       user_email_id,
-//       regn_no,
-//       ...updatePayload
-//     } = req.body;
-
-
-//     if (
-//       !leader_regd_mobile_no ||
-//       !user_email_id ||
-//       !regn_no
-//     ) {
-
-//       return res.status(400).json({
-//         error:
-//           'Missing required body parameters'
-//       });
-//     }
-
-
-//     console.log(
-//       'Update Filter:',
-//       {
-//         leader_regd_mobile_no,
-//         regn_no
-//       }
-//     );
-
-
-//     console.log(
-//       'Update Payload:',
-//       updatePayload
-//     );
-
-
-//     // ----------------------------------------------------------
-//     // Validate status
-//     // ----------------------------------------------------------
-
-//     if (
-//       updatePayload.status &&
-//       !STATUS_VALUES.includes(
-//         updatePayload.status
-//       )
-//     ) {
-
-//       return res.status(400).json({
-
-//         error:
-//           'Invalid appointment status',
-
-//         allowed_statuses:
-//           STATUS_VALUES
-//       });
-//     }
-
-
-//     // ----------------------------------------------------------
-//     // Update Appointment
-//     // ----------------------------------------------------------
-
-//     const updated =
-//       await Appointment.findOneAndUpdate(
-
-//         {
-//           leader_regd_mobile_no,
-//           regn_no
-//         },
-
-//         {
-//           $set:
-//             updatePayload
-//         },
-
-//         {
-//           new: true,
-//           runValidators: true
-//         }
-//       );
-
-
-//     // ----------------------------------------------------------
-//     // Check appointment exists BEFORE using updated
-//     // ----------------------------------------------------------
-
-//     if (!updated) {
-
-//       return res.status(404).json({
-//         error:
-//           'Appointment not found with given identifiers'
-//       });
-//     }
-
-
-//     // ----------------------------------------------------------
-//     // Send notification
-//     // ----------------------------------------------------------
-
-//     try {
-
-//       const user =
-//         await User.findOne({
-//           leader_regd_mobile_no:
-//             updated.leader_regd_mobile_no,
-//           user_email_id:
-//             updated.user_email_id
-//         });
-
-
-//       if (user?.fcm_token) {
-
-//         let title =
-//           'Appointment Updated';
-
-//         let body =
-//           `Your Appointment ${updated.regn_no} has been updated`;
-
-
-//         // ------------------------------------------------------
-//         // Status-specific notification
-//         // ------------------------------------------------------
-
-//         if (
-//           updated.status === 'Open'
-//         ) {
-
-//           title =
-//             'Appointment Open';
-
-//           body =
-//             `Your Appointment ${updated.regn_no} is open`;
-//         }
-
-
-//         if (
-//           updated.status === 'In Progress'
-//         ) {
-
-//           title =
-//             'Appointment In Progress';
-
-//           body =
-//             `Your Appointment ${updated.regn_no} is now in progress`;
-//         }
-
-
-//         if (
-//           updated.status === 'Rejected'
-//         ) {
-
-//           title =
-//             'Appointment Rejected';
-
-//           body =
-//             `Your Appointment ${updated.regn_no} has been rejected`;
-//         }
-
-
-//         if (
-//           updated.status === 'Resolved'
-//         ) {
-
-//           title =
-//             'Appointment Resolved';
-
-//           body =
-//             `Your Appointment ${updated.regn_no} has been resolved`;
-//         }
-
-
-//         if (
-//           updated.status === 'Cancelled'
-//         ) {
-
-//           title =
-//             'Appointment Cancelled';
-
-//           body =
-//             `Your Appointment ${updated.regn_no} has been cancelled`;
-//         }
-
-
-//         // ------------------------------------------------------
-//         // Admin comment notification
-//         // ------------------------------------------------------
-
-//         if (
-//           req.body.action_taken_comments
-//         ) {
-
-//           title =
-//             'New Comment Added';
-
-//           body =
-//             `Admin added a comment on appointment ${updated.regn_no}`;
-//         }
-
-
-//         await notificationService.sendNotification({
-
-//           token:
-//             user.fcm_token,
-
-//           title,
-
-//           body,
-
-//           type:
-//             'appointment_update'
-//         });
-//       }
-
-//     } catch (notifErr) {
-
-//       console.warn(
-//         'Notification failed (non-blocking):',
-//         notifErr.message
-//       );
-//     }
-
-
-//     // ----------------------------------------------------------
-//     // Audit Log
-//     // ----------------------------------------------------------
-
-//     await AuditLog.create({
-
-//       user_id:
-//         req.user.userId,
-
-//       action:
-//         'UPDATE_APPOINTMENT',
-
-//       field:
-//         'regn_no',
-
-//       leader_regd_mobile_no:
-//         updated.leader_regd_mobile_no,
-
-//       timestamp:
-//         new Date()
-//     });
-
-
-//     // ----------------------------------------------------------
-//     // Response
-//     // ----------------------------------------------------------
-
-//     const result = {
-
-//       message:
-//         'Congrats! Appointment details updated successfully',
-
-//       regn_no:
-//         updated.regn_no,
-
-//       status:
-//         updated.status
-//     };
-
-
-//     return res.status(200).json(
-//       result
-//     );
-
-
-//   } catch (err) {
-
-//     logger.error(
-//       `Appointment update failed: ${err.message}`
-//     );
-
-
-//     return next(err);
-//   }
-// };
-
-
-// // ============================================================
-// // DELETE APPOINTMENT
-// // ============================================================
-
-// exports.deleteAppointment = async (
-//   req,
-//   res,
-//   next
-// ) => {
-
-//   try {
-
-//     const {
-//       user_type
-//     } = req;
-
-
-//     console.log(
-//       'deleteAppointment -> User Type received from authenticate:',
-//       user_type
-//     );
-
-
-//     // ----------------------------------------------------------
-//     // Normal user cannot delete
-//     // ----------------------------------------------------------
-
-//     if (user_type === 'user') {
-
-//       return res.status(403).json({
-//         error:
-//           'Oops! You are not authorized to Delete Request.'
-//       });
-//     }
-
-
-//     const {
-//       leader_regd_mobile_no,
-//       user_email_id,
-//       regn_no
-//     } = req.query;
-
-
-//     console.log(
-//       'Query Params:',
-//       req.query
-//     );
-
-
-//     if (
-//       !leader_regd_mobile_no ||
-//       !user_email_id ||
-//       !regn_no
-//     ) {
-
-//       return res.status(400).json({
-//         error:
-//           'Missing required Query parameters'
-//       });
-//     }
-
-
-//     console.log(
-//       'Delete Filter:',
-//       {
-//         leader_regd_mobile_no,
-//         regn_no
-//       }
-//     );
-
-
-//     const deleted =
-//       await Appointment.findOneAndDelete({
-
-//         leader_regd_mobile_no,
-
-//         regn_no
-//       });
-
-
-//     if (!deleted) {
-
-//       return res.status(404).json({
-//         error:
-//           'Appointment not found with given identifiers'
-//       });
-//     }
-
-
-//     // ----------------------------------------------------------
-//     // Audit Log
-//     // ----------------------------------------------------------
-
-//     await AuditLog.create({
-
-//       user_id:
-//         req.user.userId,
-
-//       action:
-//         'DELETE_APPOINTMENT',
-
-//       field:
-//         'regn_no',
-
-//       // Fixed typo:
-//       // laeder_regd_mobile_no ❌
-//       // leader_regd_mobile_no ✅
-
-//       leader_regd_mobile_no:
-//         deleted.leader_regd_mobile_no,
-
-//       timestamp:
-//         new Date()
-//     });
-
-
-//     return res.status(200).json({
-
-//       message:
-//         'Appointment deleted successfully',
-
-//       regn_no:
-//         deleted.regn_no
-//     });
-
-
-//   } catch (err) {
-
-//     logger.error(
-//       `Appointment deletion failed: ${err.message}`
-//     );
-
-
-//     return next(err);
-//   }
-// };
-
-
-// // ============================================================
-// // COUNT ALL APPOINTMENTS
-// // ============================================================
-
-// exports.countAllAppointments = async (
-//   req,
-//   res,
-//   next
-// ) => {
-
-//   try {
-
-//     const {
-//       leader_regd_mobile_no,
-//       user_email_id
-//     } = req.query;
-
-
-//     const {
-//       user_type
-//     } = req;
-
-
-//     console.log(
-//       'Query Params:',
-//       req.query
-//     );
-
-
-//     if (
-//       !leader_regd_mobile_no ||
-//       !user_email_id
-//     ) {
-
-//       return res.status(400).json({
-//         error:
-//           'Missing required Query parameters'
-//       });
-//     }
-
-
-//     const query =
-//       getDynamicQuery(
-//         user_type,
-//         leader_regd_mobile_no,
-//         user_email_id
-//       );
-
-
-//     if (!query) {
-
-//       return res.status(403).json({
-//         message:
-//           'Unauthorized user type'
-//       });
-//     }
-
-
-//     console.log(
-//       'countAllAppointments -> Dynamic Query:',
-//       query
-//     );
-
-
-//     const count =
-//       await Appointment.countDocuments(
-//         query
-//       );
-
-
-//     console.log(
-//       'Total # Appointments found:',
-//       count
-//     );
-
-
-//     return res.status(200).json({
-
-//       message:
-//         'Request Type: Appointments',
-
-//       count
-//     });
-
-
-//   } catch (err) {
-
-//     logger.error(
-//       `Fetching Appointments failed: ${err.message}`
-//     );
-
-
-//     return next(err);
-//   }
-// };
-
-
-// // ============================================================
-// // COUNT APPOINTMENTS BY STATUS
-// // ============================================================
-
-// exports.countAllAppointmentsbyStatus = async (
-//   req,
-//   res,
-//   next
-// ) => {
-
-//   try {
-
-//     const {
-//       user_type
-//     } = req;
-
-
-//     const {
-//       leader_regd_mobile_no,
-//       user_email_id,
-//       status
-//     } = req.query;
-
-
-//     console.log(
-//       'Query Params:',
-//       req.query
-//     );
-
-
-//     if (
-//       !leader_regd_mobile_no ||
-//       !user_email_id ||
-//       !status
-//     ) {
-
-//       return res.status(400).json({
-//         error:
-//           'Missing required Query parameters'
-//       });
-//     }
-
-
-//     // ----------------------------------------------------------
-//     // Validate status
-//     // ----------------------------------------------------------
-
-//     if (
-//       !STATUS_VALUES.includes(status)
-//     ) {
-
-//       return res.status(400).json({
-
-//         error:
-//           'Invalid appointment status',
-
-//         allowed_statuses:
-//           STATUS_VALUES
-//       });
-//     }
-
-
-//     const query =
-//       getDynamicQuery(
-//         user_type,
-//         leader_regd_mobile_no,
-//         user_email_id
-//       );
-
-
-//     if (!query) {
-
-//       return res.status(403).json({
-//         message:
-//           'Unauthorized user type'
-//       });
-//     }
-
-
-//     const finalQuery = {
-//       ...query,
-//       status
-//     };
-
-
-//     console.log(
-//       'Final Query:',
-//       finalQuery
-//     );
-
-
-//     const count =
-//       await Appointment.countDocuments(
-//         finalQuery
-//       );
-
-
-//     console.log(
-//       'Total Appointments found:',
-//       count
-//     );
-
-
-//     return res.status(200).json({
-
-//       message:
-//         `Request Type: Appointments, Status: ${status}`,
-
-//       count
-//     });
-
-
-//   } catch (err) {
-
-//     logger.error(
-//       `Fetching Appointments failed: ${err.message}`
-//     );
-
-
-//     return next(err);
-//   }
-// };
-
-
-// // ============================================================
-// // GET ALL APPOINTMENTS BY STATUS
-// // ============================================================
-
-// exports.getAllAppointmentsbyStatus = async (
-//   req,
-//   res,
-//   next
-// ) => {
-
-//   try {
-
-//     const {
-//       user_type
-//     } = req;
-
-
-//     const {
-//       leader_regd_mobile_no,
-//       user_email_id,
-//       status
-//     } = req.query;
-
-
-//     console.log(
-//       'Query Params:',
-//       req.query
-//     );
-
-
-//     if (
-//       !leader_regd_mobile_no ||
-//       !user_email_id ||
-//       !status
-//     ) {
-
-//       return res.status(400).json({
-//         error:
-//           'Missing required Query parameters'
-//       });
-//     }
-
-
-//     // ----------------------------------------------------------
-//     // Validate status
-//     // ----------------------------------------------------------
-
-//     if (
-//       !STATUS_VALUES.includes(status)
-//     ) {
-
-//       return res.status(400).json({
-
-//         error:
-//           'Invalid appointment status',
-
-//         allowed_statuses:
-//           STATUS_VALUES
-//       });
-//     }
-
-
-//     const query =
-//       getDynamicQuery(
-//         user_type,
-//         leader_regd_mobile_no,
-//         user_email_id
-//       );
-
-
-//     if (!query) {
-
-//       return res.status(403).json({
-//         message:
-//           'Unauthorized user type'
-//       });
-//     }
-
-
-//     const finalQuery = {
-//       ...query,
-//       status
-//     };
-
-
-//     console.log(
-//       'Final Query:',
-//       finalQuery
-//     );
-
-
-//     const entries =
-//       await Appointment
-//         .find(finalQuery)
-//         .sort({
-//           createdAt: -1
-//         });
-
-
-//     console.log(
-//       'Total Appointments found:',
-//       entries.length
-//     );
-
-
-//     return res.status(200).json(
-//       entries
-//     );
-
-
-//   } catch (err) {
-
-//     logger.error(
-//       `Fetching Appointments failed: ${err.message}`
-//     );
-//     return next(err);
-//   }
-// };
-
-
-
-
-
-
+  if (!appointment.meet_code) fail(404, 'No Google Meet space available');
+
+  return res.json({
+    provider: 'google_meet',
+    entry_point_access: 'CREATOR_APP_ONLY',
+    space: appointment.meet_space,
+    meeting_code: appointment.meet_code
+  });
+});
+
+exports.deleteAppointment = route(async (req, res) => {
+  if (!isAdmin(req)) fail(403, 'Only the admin can delete appointments');
+  const appointment = await Appointment.findOneAndDelete(byRegistration(req, req.query.regn_no));
+  if (!appointment) fail(404, 'Appointment not found');
+  await audit(req, appointment, 'DELETE_APPOINTMENT');
+  return res.json({ message: 'Appointment deleted successfully', regn_no: appointment.regn_no });
+});

@@ -1,198 +1,89 @@
 const mongoose = require('mongoose');
 const SerialTracker = require('./SerialTracker');
 
+const RSVP_STATUSES = ['Pending', 'Accepted', 'Rejected', 'Maybe'];
+const STATUS_VALUES = [...RSVP_STATUSES, 'Open', 'In Progress', 'Resolved', 'Cancelled'];
 
-// ============================================================
-// Appointment Status Values
-// ============================================================
+const personSchema = new mongoose.Schema({
+  user_id: mongoose.Schema.Types.ObjectId,
+  name: String,
+  user_email_id: String,
+  mobile: String,
+  fh_name: String,
+  address: String,
+  city: String,
+  district: String,
+  state: String,
+  pincode: String,
+  post_office: String
+}, { _id: false });
 
-const STATUS_VALUES = [
-  'Open',
-  'In Progress',
-  'Rejected',
-  'Resolved',
-  'Cancelled'
-];
-
-
-const AppointmentSchema = new mongoose.Schema(
-  {
-    leader_regd_mobile_no: {
-      type: String,
-      required: true
-    },
-
-    user_email_id: {
-      type: String,
-      required: true
-    },
-
-    // Auto-generated
-    regn_no: {
-      type: String,
-      unique: true
-    },
-
-    applicant_mobile: String,
-
-    applicant_name: String,
-
-    fh_name: String,
-
-    address: String,
-
-    pincode: String,
-
-    post_office: String,
-
-    district: String,
-
-    state: String,
-
-    req_meeting_date: String,
-
-    appr_meeting_date: {
-      type: String,
-      default: ''
-    },
-
-    appr_meeting_time: {
-      type: String,
-      default: ''
-    },
-
-    meeting_purpose: String,
-
-    // ========================================================
-    // Appointment Status
-    // ========================================================
-
-    status: {
-      type: String,
-      enum: STATUS_VALUES,
-      default: 'Open'
-    },
-
-    action_taken_comments: {
-      type: String,
-      default: ''
-    },
-
-    updated_by: {
-      type: String,
-      default: ''
-    },
-
-    device_ip_number: String
+const appointmentSchema = new mongoose.Schema({
+  leader_regd_mobile_no: { type: String, required: true },
+  user_email_id: { type: String, required: true },
+  regn_no: { type: String, unique: true },
+  requested_by: personSchema,
+  request_for: { type: String, enum: ['self', 'other'] },
+  beneficiary: personSchema,
+  guests: {
+    type: [{
+      _id: false,
+      user_id: { type: mongoose.Schema.Types.ObjectId, required: true },
+      name: String,
+      status: { type: String, enum: RSVP_STATUSES, default: 'Pending' },
+      responded_at: Date
+    }],
+    default: undefined
   },
-  {
-    timestamps: true
-  }
-);
+  starts_at: Date,
+  ends_at: Date,
+  meeting_title: String,
+  meeting_location: String,
+  meeting_type: { type: String, enum: ['in_person', 'online'] },
+  meet_space: { type: String, select: false },
+  meet_code: { type: String, select: false },
+  meet_link: { type: String, select: false },
+  has_google_meet: Boolean,
+  details_locked: Boolean,
+  applicant_mobile: String,
+  applicant_name: String,
+  fh_name: String,
+  address: String,
+  pincode: String,
+  post_office: String,
+  district: String,
+  state: String,
+  req_meeting_date: String,
+  appr_meeting_date: { type: String, default: '' },
+  appr_meeting_time: { type: String, default: '' },
+  meeting_purpose: String,
+  status: { type: String, enum: STATUS_VALUES, default: 'Open' },
+  action_taken_comments: { type: String, default: '' },
+  updated_by: { type: String, default: '' },
+  device_ip_number: String
+}, { timestamps: true, optimisticConcurrency: true });
 
+appointmentSchema.index({ leader_regd_mobile_no: 1, 'guests.user_id': 1 });
+appointmentSchema.index({ leader_regd_mobile_no: 1, user_email_id: 1 });
 
-// ============================================================
-// Auto-generate Appointment Registration Number
-// ============================================================
-
-AppointmentSchema.pre('save', async function (next) {
-
-  if (this.regn_no) {
-    return next();
-  }
+appointmentSchema.pre('save', async function () {
+  if (this.regn_no) return;
 
   try {
-
-    let tracker = await SerialTracker.findOne({
-      key: 'appmnt'
-    });
-
-
-    if (!tracker) {
-
-      tracker = await SerialTracker.create({
-        key: 'appmnt',
-        last_serial: 10000
-      });
-    }
-
-
-    tracker.last_serial += 1;
-
-    await tracker.save();
-
-
-    this.regn_no =
-      `appmnt${tracker.last_serial}`;
-
-
-    next();
-
+    await SerialTracker.updateOne(
+      { key: 'appmnt' },
+      { $setOnInsert: { last_serial: 10000 } },
+      { upsert: true }
+    );
   } catch (err) {
-
-    next(err);
+    if (err.code !== 11000) throw err;
   }
+  const tracker = await SerialTracker.findOneAndUpdate(
+    { key: 'appmnt' }, { $inc: { last_serial: 1 } }, { new: true }
+  );
+  this.regn_no = `appmnt${tracker.last_serial}`;
 });
 
-
-module.exports = mongoose.model(
-  'Appointment',
-  AppointmentSchema
-);
-
-
-
-
-
-
-
-
-
-// const mongoose = require('mongoose');
-// const SerialTracker = require('./SerialTracker');
-
-// const AppointmentSchema = new mongoose.Schema({
-//   leader_regd_mobile_no: { type: String, required: true },
-//   user_email_id: { type: String, required: true },
-//   regn_no: { type: String, unique: true }, // auto-generated
-//   applicant_mobile: String,
-//   applicant_name: String,
-//   fh_name: String,
-//   address: String,
-//   pincode: String,
-//   post_office: String,
-//   district: String,
-//   state: String,
-//   req_meeting_date: String,
-//   appr_meeting_date: { type: String, default: '' },
-//   appr_meeting_time: { type: String, default: '' },
-//   meeting_purpose: String,
-//   status: { type: String, default: 'Open' },
-//   action_taken_comments: { type: String, default: '' },
-//   updated_by: { type: String, default: '' },
-//   device_ip_number: String
-// }, { timestamps: true });
-
-// // Auto-generate regn_no before saving
-// AppointmentSchema.pre('save', async function (next) {
-//   if (this.regn_no) return next();
-
-//   try {
-//     let tracker = await SerialTracker.findOne({ key: 'appmnt' });
-
-//     if (!tracker) {
-//       tracker = await SerialTracker.create({ key: 'appmnt', last_serial: 10000 });
-//     }
-
-//     tracker.last_serial += 1;
-//     await tracker.save();
-
-//     this.regn_no = `appmnt${tracker.last_serial}`;
-//     next();
-//   } catch (err) {
-//     next(err);
-//   }
-// });
-
-
-// module.exports = mongoose.model('Appointment', AppointmentSchema);
+module.exports = mongoose.model('Appointment', appointmentSchema);
+module.exports.RSVP_STATUSES = RSVP_STATUSES;
+module.exports.STATUS_VALUES = STATUS_VALUES;
