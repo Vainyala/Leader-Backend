@@ -1,8 +1,21 @@
 const router = require('express').Router();
 const validateAppKey = require('../middleware/validateAppKey');
 const authenticate = require('../middleware/authenticate');
+const multer = require('multer');
 const controller = require('../controllers/leaderAboutController');
+const joinMe = require('../controllers/joinMeApplicationController');
 
+const uploadApplication = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: joinMe.MAX_ATTACHMENT_SIZE, fields: 1, fieldSize: 64 * 1024, files: 1 }
+}).single('attachment');
+
+router.post('/sections/:sectionId/applications', (req, res, next) => {
+  if (!req.is('multipart/form-data')) {
+    return res.status(415).json({ error: 'Use multipart/form-data for the application' });
+  }
+  return next();
+});
 router.use(validateAppKey.readAdminIdentity, validateAppKey, authenticate, (req, res, next) => {
   if (req.client_regd_mobile_no !== req.user.leader_regd_mobile_no) {
     return res.status(403).json({ error: 'App key does not belong to this leader.' });
@@ -20,5 +33,11 @@ function requireAdmin(req, res, next) {
 router.get('/', controller.getAbout);
 router.post('/sections', requireAdmin, controller.createSection);
 router.patch('/sections/order', requireAdmin, controller.reorderSections);
+router.get('/joinme/districts', joinMe.getDistricts);
+router.get('/sections/:sectionId/form', joinMe.requireJoinMeSection, joinMe.getForm);
+router.post('/sections/:sectionId/applications', joinMe.requireJoinMeSection, uploadApplication, joinMe.submit);
+router.get('/sections/:sectionId/applications', requireAdmin, joinMe.requireJoinMeSection, joinMe.listApplications);
+router.get('/sections/:sectionId/applications/:applicationId/attachment',
+  requireAdmin, joinMe.requireJoinMeSection, joinMe.downloadAttachment);
 
 module.exports = router;

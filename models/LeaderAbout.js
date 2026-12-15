@@ -2,7 +2,9 @@ const mongoose = require('mongoose');
 
 const sectionSchema = new mongoose.Schema({
   section_name: { type: String, required: true, trim: true, maxlength: 150 },
-  section_code: { type: String, required: true }
+  section_code: { type: String, required: true },
+  section_type: { type: String, enum: ['home', 'joinme'], default: 'home' },
+  form_type: { type: String, enum: ['internship', 'volunteer', 'counselling'] }
 });
 
 const aboutSchema = new mongoose.Schema({
