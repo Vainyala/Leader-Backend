@@ -31,6 +31,7 @@ const mediaCornerSchema = new mongoose.Schema(
 
     about_section_id: mongoose.Schema.Types.ObjectId,
     about_card_serial: Number,
+    media_timeline: { type: Date, default: null },
 
     media_status: {
       type: String,
