@@ -72,13 +72,14 @@ const resolvePushRecipient = async (token) => {
   return users.length === 1 ? users[0] : null;
 };
 
-const notifyUser = async ({ user, title, body, type = "general", reference_id = null, data = {} }) => {
+const notifyUser = async ({ user, title, body, type = "general", reference_id = null, data = {}, notificationId }) => {
   if (!user) return null;
 
   let saved = null;
 
   try {
     saved = await Notification.create({
+      ...(notificationId && { _id: notificationId }),
       user_id: user._id,
       leader_regd_mobile_no: user.leader_regd_mobile_no,
       title,
@@ -88,6 +89,7 @@ const notifyUser = async ({ user, title, body, type = "general", reference_id = 
       data,
     });
   } catch (err) {
+    if (notificationId && err.code === 11000) return null;
     console.error("Notification save failed:", err.message);
   }
 

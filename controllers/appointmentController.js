@@ -1,6 +1,7 @@
 const Appointment = require('../models/Appointment');
 const AuditLog = require('../models/auditLog');
 const User = require('../models/User');
+const Contactus = require('../models/LeaderContactus');
 const notificationService = require('../services/notificationService');
 
 const profileFields = ['name', 'user_email_id', 'mobile', 'fh_name', 'address', 'city',
@@ -82,7 +83,62 @@ function parseTime(value, field) {
   return time;
 }
 
-function meetingDetails(body, existing = {}) {
+async function resolveMeetingLocation(req, body, existing, meetingType) {
+  if (meetingType === 'online') {
+    return {
+      meeting_location: cleanText(
+        body.meeting_location ?? (existing.meeting_type === 'online' ? existing.meeting_location : undefined)
+          ?? 'Online',
+        'meeting_location',
+        500
+      ) || 'Online',
+      meeting_location_type: undefined,
+      meeting_location_title: undefined
+    };
+  }
+
+  const locationType = hasOwn(body, 'meeting_location_type')
+    ? body.meeting_location_type
+    : existing.meeting_location_type ?? 'other';
+  if (!['constituency', 'capital', 'other'].includes(locationType)) {
+    fail(400, 'Choose constituency, capital or other as meeting_location_type');
+  }
+
+  if (locationType === 'other') {
+    const previousAddress = existing.meeting_type === 'in_person' &&
+      (existing.meeting_location_type ?? 'other') === 'other' ? existing.meeting_location : undefined;
+    const address = cleanText(body.meeting_location ?? previousAddress ?? '', 'meeting_location', 500);
+    if (!address) fail(400, 'Enter an address for the Other location');
+    return {
+      meeting_location: address, meeting_location_type: 'other', meeting_location_title: undefined
+    };
+  }
+
+  if (!hasOwn(body, 'meeting_location_type') && existing.meeting_location) {
+    return {
+      meeting_location: existing.meeting_location,
+      meeting_location_type: locationType,
+      meeting_location_title: existing.meeting_location_title
+    };
+  }
+
+  const contact = await Contactus.findOne({ leader_regd_mobile_no: req.user.leader_regd_mobile_no }).lean();
+  const prefix = locationType === 'capital' ? 'capital_off_' : 'const_off_';
+  const addressLines = ['address1', 'address2', 'address3']
+    .map(field => contact?.[prefix + field]?.trim()).filter(Boolean);
+  if (!addressLines.length) fail(400, 'Set the selected office address in Contact Us first');
+
+  return {
+    meeting_location: [...addressLines, contact[prefix + 'state'], contact[prefix + 'pincode']]
+      .filter(Boolean).join(', '),
+    meeting_location_type: locationType,
+    meeting_location_title: locationType === 'capital'
+      ? contact.capital_office_title || 'Capital Head Office'
+      : contact.conti_office_title || 'Constituency Office'
+  };
+}
+
+async function meetingDetails(req, body, existing = {}) {
   const starts_at = hasOwn(body, 'starts_at') ? parseTime(body.starts_at, 'starts_at') : existing.starts_at;
   const ends_at = hasOwn(body, 'ends_at') ? parseTime(body.ends_at, 'ends_at') : existing.ends_at;
   if (!starts_at || !ends_at || starts_at <= new Date() || ends_at <= starts_at) {
@@ -92,17 +148,13 @@ function meetingDetails(body, existing = {}) {
   if (!['in_person', 'online'].includes(meeting_type)) fail(400, 'Invalid meeting_type');
 
   const meeting_title = cleanText(body.meeting_title ?? existing.meeting_title ?? '', 'meeting_title');
-  const meeting_location = cleanText(
-    body.meeting_location ?? existing.meeting_location ?? '', 'meeting_location'
-  );
   const meeting_purpose = cleanText(
     body.meeting_purpose ?? existing.meeting_purpose ?? '', 'meeting_purpose', 4000
   );
   if (!meeting_title) fail(400, 'Meeting title is required');
-  if (meeting_type === 'in_person' && !meeting_location) fail(400, 'Meeting location is required');
-
+  const location = await resolveMeetingLocation(req, body, existing, meeting_type);
   return {
-    starts_at, ends_at, meeting_type, meeting_title, meeting_location, meeting_purpose,
+    starts_at, ends_at, meeting_type, meeting_title, meeting_purpose, ...location,
     req_meeting_date: hasOwn(body, 'starts_at') ? body.starts_at.slice(0, 10) : existing.req_meeting_date
   };
 }
@@ -277,7 +329,7 @@ exports.createAppointment = route(async (req, res) => {
   const body = req.body ?? {};
   const request = requestDetails(body);
   const person = request.beneficiary ?? accountSnapshot(req.user);
-  const details = meetingDetails(body);
+  const details = await meetingDetails(req, body);
   const guests = await resolveGuests(req, body.guest_user_ids);
   const meet = configureMeeting(body, details);
   if (details.starts_at <= new Date()) fail(409, 'The meeting start time has passed');
@@ -287,6 +339,7 @@ exports.createAppointment = route(async (req, res) => {
     leader_regd_mobile_no: req.user.leader_regd_mobile_no,
     user_email_id: req.user.user_email_id,
     requested_by: accountSnapshot(req.user),
+    created_by_role: isAdmin(req) ? 'admin' : 'user',
     applicant_name: person.name,
     applicant_mobile: person.mobile,
     fh_name: person.fh_name,
@@ -309,6 +362,23 @@ exports.createAppointment = route(async (req, res) => {
 exports.getAllAppointments = route(async (req, res) => {
   const entries = await Appointment.find(statusFilter(req)).sort({ createdAt: -1 });
   return res.json(entries.map((entry) => publicAppointment(entry, req)));
+});
+
+exports.getAdminInvites = route(async (req, res) => {
+  if (!isAdmin(req)) fail(403, 'Admin access is required');
+
+  const appointments = await Appointment.find(statusFilter(req)).sort({ starts_at: -1, createdAt: -1 });
+  const user_invites = [];
+  const admin_invites = [];
+  for (const appointment of appointments) {
+    const createdByAdmin = appointment.created_by_role
+      ? appointment.created_by_role === 'admin'
+      : sameId(appointment.requested_by?.user_id, req.user._id) ||
+        appointment.user_email_id === req.appointmentAdminEmail;
+    const invites = createdByAdmin ? admin_invites : user_invites;
+    invites.push(publicAppointment(appointment, req));
+  }
+  return res.json({ user_invites, admin_invites });
 });
 
 exports.findAppointment = route(async (req, res) => {
@@ -377,7 +447,7 @@ exports.updateAppointment = route(async (req, res) => {
       beneficiary: hasOwn(body, 'beneficiary') ? body.beneficiary : existingBeneficiary
     })
     : { request_for: appointment.request_for, beneficiary: existingBeneficiary };
-  const details = meetingDetails(body, appointment);
+  const details = await meetingDetails(req, body, appointment);
   const guestsChanged = hasOwn(body, 'guest_user_ids');
   const oldGuestIds = appointment.guests.map((guest) => guest.user_id);
   const guests = guestsChanged ? await resolveGuests(req, body.guest_user_ids) : await User.find({
@@ -406,12 +476,78 @@ exports.updateAppointment = route(async (req, res) => {
   return res.json({ ...publicAppointment(appointment, req), delivery });
 });
 
+exports.updateAdminMeeting = route(async (req, res) => {
+  if (!isAdmin(req)) fail(403, 'Admin access is required');
+
+  const body = req.body ?? {};
+  const allowedFields = [
+    'starts_at', 'ends_at', 'meeting_type', 'meeting_title', 'meeting_purpose',
+    'meeting_location_type', 'meeting_location', 'google_meet', 'meet_link'
+  ];
+  const changes = Object.fromEntries(
+    allowedFields.filter(field => hasOwn(body, field)).map(field => [field, body[field]])
+  );
+  if (!Object.keys(changes).length) fail(400, 'Provide meeting fields to update');
+
+  const appointment = await Appointment.findOne(byRegistration(req, req.params.regnNo))
+    .select('+meet_code +meet_space +meet_link');
+  if (!appointment) fail(404, 'Appointment not found');
+  if (appointment.starts_at <= new Date()) fail(409, 'This meeting has already started');
+  if (appointment.status === 'Cancelled') fail(409, 'This meeting is cancelled');
+
+  const details = await meetingDetails(req, changes, appointment);
+  const meet = configureMeeting(changes, details, appointment);
+  if (appointment.starts_at <= new Date() || details.starts_at <= new Date()) {
+    fail(409, 'This meeting has already started');
+  }
+  appointment.set({ ...details, ...meet, updated_by: req.user.user_email_id });
+  await appointment.save();
+
+  const recipientIds = [
+    appointment.requested_by?.user_id,
+    ...(appointment.guests ?? []).map(guest => guest.user_id)
+  ].filter(Boolean);
+  const recipients = await User.find({
+    leader_regd_mobile_no: appointment.leader_regd_mobile_no,
+    user_status: eligibleStatus,
+    $and: [
+      { _id: { $ne: req.user._id } },
+      { $or: [{ _id: { $in: recipientIds } }, { user_email_id: appointment.user_email_id }] }
+    ]
+  }).select('_id leader_regd_mobile_no fcm_token');
+
+  const starts = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short'
+  }).format(appointment.starts_at);
+  const [notifications] = await Promise.all([
+    Promise.allSettled(recipients.map(user => notificationService.notifyUser({
+      user,
+      title: 'Appointment updated',
+      body: `${appointment.meeting_title} is now scheduled for ${starts} IST at ${appointment.meeting_location}. Open LeaderApp for details.`,
+      type: 'appointment_update',
+      reference_id: appointment.regn_no,
+      data: { regn_no: appointment.regn_no, starts_at: appointment.starts_at.toISOString() }
+    }))),
+    audit(req, appointment, 'UPDATE_APPOINTMENT')
+  ]);
+  return res.json({
+    ...publicAppointment(appointment, req),
+    delivery: {
+      notifications_failed: notifications.filter(result =>
+        result.status === 'rejected' || !result.value).length
+    }
+  });
+});
+
 exports.updateStatus = route(async (req, res) => {
   const { regn_no, status } = req.body ?? {};
+  console.log('Update status request:', regn_no, 'status:', status, 'user:', req.user._id);
   if (!Appointment.RSVP_STATUSES.includes(status)) fail(400, 'Use Pending, Accepted, Rejected or Maybe');
   const appointment = await Appointment.findOne(byRegistration(req, regn_no));
+  console.log('Found appointment:', appointment ? appointment.regn_no : 'not found');
   if (!appointment) fail(404, 'Appointment not found');
   const guest = appointment.guests?.find((entry) => sameId(entry.user_id, req.user._id));
+  console.log('Found guest:', guest ? guest.user_id : 'not found');
   if (!guest) fail(403, 'Only invited guests can respond');
   if (appointment.ends_at <= new Date()) fail(409, 'This meeting has ended');
   if (guest.status === status) return res.json(publicAppointment(appointment, req));
@@ -432,7 +568,9 @@ exports.joinAppointment = route(async (req, res) => {
     .select('+meet_code +meet_space +meet_link');
     console.log('Join appointment request:', req.query.regn_no, 'user:', req.user._id, 'appointment:', appointment);
   if (!appointment) fail(404, 'Appointment not found');
-  const creator = sameId(appointment.requested_by?.user_id, req.user._id);
+  const creator = appointment.requested_by
+    ? sameId(appointment.requested_by.user_id, req.user._id)
+    : isAdmin(req) || appointment.user_email_id === req.user.user_email_id;
   const guest = appointment.guests?.find((entry) => sameId(entry.user_id, req.user._id));
   console.log('Join appointment:', appointment.regn_no, 'creator:', creator, 'guest:', guest?.status);
   if (!creator && (!guest || guest.status === 'Rejected')) fail(403, 'Meeting access denied');

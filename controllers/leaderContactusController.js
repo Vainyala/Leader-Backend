@@ -8,6 +8,14 @@ const {
   updateTrackerFieldFalse
 } = require('../utils/updateTracker'); // 05/01/2026
 const notificationService = require('../services/notificationService');
+
+function officeFields(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  return Object.fromEntries(Object.entries(payload).filter(([field]) =>
+    /^(const_off_|capital_off_|web_manager_|conti_office_title$|capital_office_title$)/.test(field) &&
+    Contactus.schema.pathType(field) === 'real'
+  ));
+}
   
 exports.fetchContactus = async (req, res) => {
   console.log('fetchContactus: Request Query Params:', req.query );
@@ -51,7 +59,7 @@ exports.createContactus = async (req, res) => {
     }
 
     const leader_regd_mobile_no = req.body.leader_regd_mobile_no;
-    const payload = req.body.contactus;
+    const payload = officeFields(req.body.contactus);
     if (!payload || !leader_regd_mobile_no) {
       return res.status(400).json({ error: 'Missing contactus or regd_mobile_no in request body' });
     }
@@ -96,19 +104,19 @@ exports.updateContactus = async (req, res) => {
   if (req.user_type === 'user') {
     return res.status(403).json({ status: 'error', message: 'Alert! Action forbidden' });
   }
-  leader_regd_mobile_no = req.body.leader_regd_mobile_no;
+  const leader_regd_mobile_no = req.body.leader_regd_mobile_no;
   console.log('updateContactus -> leader_regd_mobile_no: ', leader_regd_mobile_no);
 
   try {
-    const payload = req.body.contactus;
-    if (!payload) {
-      return res.status(400).json({ error: 'Missing contactus in request body' });
+    const payload = officeFields(req.body.contactus);
+    if (!payload || !Object.keys(payload).length) {
+      return res.status(400).json({ error: 'Provide at least one office field in contactus' });
     }
 
     const updated = await Contactus.findOneAndUpdate(
       { leader_regd_mobile_no: leader_regd_mobile_no },
-      payload,
-      { new: true }
+      { $set: payload },
+      { new: true, runValidators: true }
     );
 
     console.log("contactus: updated resultset:", updated);
@@ -123,7 +131,7 @@ exports.updateContactus = async (req, res) => {
     notificationService.notifyLeaderChange(req.body.leader_regd_mobile_no, 'contact details', 'updated');
     
     const formattedData = formatISTTimestamps(updated);
-    res.status(200).json({ message: 'Contact us data updated for : ', leader_regd_mobile_no });
+    res.status(200).json({ message: 'Contact us data updated for : ', leader_regd_mobile_no, contactus: formattedData });
   } catch (err) {
     console.error('Error updating Contact us data:', err);
     res.status(500).json({ error: 'Internal server error while updating Contact us data' });
@@ -136,7 +144,7 @@ exports.deleteContactus = async (req, res) => {
     return res.status(403).json({ status: 'error', message: 'Alert! Action forbidden' });
   }
 
-  leader_regd_mobile_no = leader_regd_mobile_no;
+  const { leader_regd_mobile_no } = req.query;
 
   try {
 
