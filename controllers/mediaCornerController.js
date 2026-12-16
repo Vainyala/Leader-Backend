@@ -11,7 +11,8 @@ const mongoose = require('mongoose');
 const LeaderAbout = require('../models/LeaderAbout');
 const AboutSerialTracker = require('../models/AboutSerialTracker');
 const notificationService = require('../services/notificationService');
-const { getISTDate } = require('../utils/helperFunctions');
+const { DAY_MS, parseMediaTimeline, timelineWindow, sortMedia, groupMediaHistory } =
+  require('../utils/mediaTimeline');
 
 
 /**
@@ -130,6 +131,10 @@ exports.createMediaCorner = async (req, res) => {
       from_date,
       to_date
     } = req.body;
+    const mediaTimeline = parseMediaTimeline(req.body.media_timeline);
+    if (mediaTimeline === undefined || (mediaTimeline && +mediaTimeline > timelineWindow().today)) {
+      return res.status(400).json({ error: 'media_timeline must be a YYYY-MM-DD date up to today' });
+    }
 
 
     // --------------------------------------------------------
@@ -276,6 +281,7 @@ exports.createMediaCorner = async (req, res) => {
         media_url || null,
 
       media_type: isAboutCard ? 'about' : media_type,
+      media_timeline: mediaTimeline,
 
       media_file:
         mediaFilePath,
@@ -456,30 +462,37 @@ exports.getMediaCorner = async (req, res, next) => {
 
   try {
 
-    const isAdmin = req.user_type === 'admin';
+    if (leader_regd_mobile_no !== req.client_regd_mobile_no) {
+      return res.status(403).json({ error: 'App key does not belong to this leader' });
+    }
+    const isAdmin = req.user_type === 'admin' && req.user?.user_type === 'admin';
+    const summary = req.query.view === 'summary';
+    const respond = (media, total) => {
+      res.set('X-Media-Type-Total', String(total));
+      res.set('X-Total-Count', String(media.length));
+      if (!summary) return res.json(media);
+      return res.json({
+        media_type,
+        total_count: total,
+        count: media.length,
+        ...(status === 'history' ? { history: groupMediaHistory(media) } : { media })
+      });
+    };
     if (!isAdmin && status !== 'latest') {
-      return res.status(200).json([]);
+      return respond([], 0);
     }
 
     const { from_date, to_date } = req.query;
-    const dayMs = 86400000;
-    const parseDay = (value) => {
-      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-        return NaN;
-      }
-      const timestamp = Date.parse(value);
-      return Number.isFinite(timestamp) &&
-        new Date(timestamp).toISOString().slice(0, 10) === value ? timestamp : NaN;
-    };
-
-    // createdAt uses the same IST-shifted timestamps as getISTDate().
-    const today = parseDay(getISTDate().toISOString().slice(0, 10));
-    const latestStart = today - 29 * dayMs;
-    const tomorrow = today + dayMs;
     const now = new Date();
+    const { today, latestStart, tomorrow } = timelineWindow(now);
+    const effectiveDate = { $ifNull: ['$media_timeline', '$createdAt'] };
+    const dateRange = (start, end) => ({
+      $expr: { $and: [{ $gte: [effectiveDate, start] }, { $lt: [effectiveDate, end] }] }
+    });
+    const visibility = [];
     const history = {
       $or: [
-        { createdAt: { $lt: new Date(latestStart) } },
+        { $expr: { $lt: [effectiveDate, latestStart] } },
         { media_status: 'Expired' },
         { user_input: 'Yes', to_date: { $type: 'date', $lt: now } }
       ]
@@ -487,20 +500,19 @@ exports.getMediaCorner = async (req, res, next) => {
     const query = { leader_regd_mobile_no, media_type, $and: [] };
 
     if (from_date !== undefined || to_date !== undefined) {
-      const from = parseDay(from_date);
-      const to = parseDay(to_date);
-      if (!Number.isFinite(from) || !Number.isFinite(to) ||
-          from > to || to - from >= 30 * dayMs || to > today) {
+      const from = parseMediaTimeline(from_date);
+      const to = parseMediaTimeline(to_date);
+      if (!from || !to || from > to || to - from >= 30 * DAY_MS || +to > today) {
         return res.status(400).json({
           error: 'Provide from_date and to_date in YYYY-MM-DD format for up to 30 days ending today or earlier'
         });
       }
-      query.$and.push({ createdAt: { $gte: new Date(from), $lt: new Date(to + dayMs) } });
+      query.$and.push(dateRange(from, new Date(+to + DAY_MS)));
     }
 
     if (status === 'latest') {
       query.$and.push(
-        { createdAt: { $gte: new Date(latestStart), $lt: new Date(tomorrow) } },
+        dateRange(latestStart, tomorrow),
         { $nor: history.$or }
       );
     } else if (status === 'history') {
@@ -511,7 +523,7 @@ exports.getMediaCorner = async (req, res, next) => {
 
     if (!isAdmin) {
       // Older documents without media_status were active by default.
-      query.$and.push(
+      visibility.push(
         { $or: [{ media_status: 'Active' }, { media_status: { $exists: false } }] },
         {
           $or: [
@@ -520,27 +532,19 @@ exports.getMediaCorner = async (req, res, next) => {
           ]
         }
       );
+      query.$and.push(...visibility);
     }
 
     if (query.$and.length === 0) {
       delete query.$and;
     }
 
-    const records =
-      await mediaCorner
-        .find(query)
-        .sort({
-          createdAt: -1
-        });
-
-
-    if (
-      !records ||
-      records.length === 0
-    ) {
-
-      return res.status(200).json([]);
-    }
+    const [records, total] = await Promise.all([
+      mediaCorner.find(query).sort({ createdAt: -1 }),
+      mediaCorner.countDocuments({
+        leader_regd_mobile_no, media_type, ...(visibility.length && { $and: visibility })
+      })
+    ]);
 
 
     // --------------------------------------------------------
@@ -576,9 +580,7 @@ exports.getMediaCorner = async (req, res, next) => {
       });
 
 
-    return res.status(200).json(
-      updatedRecords
-    );
+    return respond(sortMedia(updatedRecords), total);
 
 
   } catch (error) {
@@ -761,6 +763,13 @@ exports.updateMediaCorner =
 
 
       const updatePayload = {};
+      if (Object.hasOwn(req.body, 'media_timeline')) {
+        const mediaTimeline = parseMediaTimeline(req.body.media_timeline);
+        if (mediaTimeline === undefined || (mediaTimeline && +mediaTimeline > timelineWindow().today)) {
+          return res.status(400).json({ error: 'media_timeline must be a YYYY-MM-DD date up to today' });
+        }
+        updatePayload.media_timeline = mediaTimeline;
+      }
       const editableFields = ['media_header', 'media_narration', 'media_url', 'media_type', 'media_timestamp'];
       for (const field of editableFields) {
         if (Object.hasOwn(req.body, field)) updatePayload[field] = req.body[field];

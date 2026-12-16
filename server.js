@@ -64,6 +64,7 @@ const leaderEducationRoutes = require('./routes/leaderEducationRoutes');
 const leaderPresentAddressRoutes = require('./routes/leaderPresentAddressRoutes');
 const leaderPermAddressRoutes = require('./routes/leaderPermAddressRoutes');
 const leaderContactusRoutes = require('./routes/leaderContactusRoutes');
+const leaderContactDetailsRoutes = require('./routes/leaderContactDetailsRoutes');
 const userImageRoutes = require('./routes/userImageRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
 const fcmRoutes = require('./routes/fcmRoutes');
@@ -128,6 +129,7 @@ const corsOptions = {
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  exposedHeaders: ['X-Total-Count', 'X-Media-Type-Total'],
   allowedHeaders: ['Content-Type', 'Authorization', 'x-app-key']
 };
 
@@ -234,6 +236,7 @@ app.use('/api/personaldetails', leaderPersonalDetailsRoutes);
 app.use('/api/edudata', leaderEducationRoutes);
 app.use('/api/permaddress', leaderPermAddressRoutes);
 app.use('/api/contactus', leaderContactusRoutes);
+app.use('/api/contact-details', leaderContactDetailsRoutes);
 app.use('/api/preaddress', leaderPresentAddressRoutes);
 //app.use('/api/userimage', userImageRoutes);
 app.use('/api/leaderimage', leaderImageRoutes);

@@ -379,6 +379,7 @@ exports.login = async (req, res) => {
       { userId: user._id,
         leader_regd_mobile_no: regd_mobile_no,
         email: user.user_email_id,
+        ...(user.user_type === 'admin' && { admin_name: user.name ?? '' }),
        }, 
       process.env.JWT_SECRET, 
       { expiresIn: process.env.ACCESS_TOKEN_EXPIRE_IN }
@@ -483,7 +484,8 @@ exports.adminLogin = async (req, res) => {
       { 
         userId: user._id,
         app_key, 
-        leader_regd_mobile_no
+        leader_regd_mobile_no,
+        admin_name: user.name ?? ''
       },
       process.env.JWT_SECRET, 
       { expiresIn: process.env.ACCESS_TOKEN_EXPIRE_IN }
@@ -494,7 +496,8 @@ exports.adminLogin = async (req, res) => {
       { 
         userId: user._id,
         app_key, 
-        leader_regd_mobile_no
+        leader_regd_mobile_no,
+        admin_name: user.name ?? ''
       },
       process.env.REFRESH_SECRET, 
       { expiresIn: process.env.REFRESH_TOKEN_EXPIRE_IN }
@@ -538,7 +541,10 @@ exports.refreshToken = async (req, res) => {
 
     console.log('refreshToken API: Decoded data: ', decoded);
 
-    const accessToken = jwt.sign({ userId: decoded.userId }, process.env.JWT_SECRET, { expiresIn: '15m' });
+    const accessToken = jwt.sign({
+      userId: decoded.userId,
+      ...(req.user.user_type === 'admin' && { admin_name: req.user.name ?? '' })
+    }, process.env.JWT_SECRET, { expiresIn: '15m' });
 
     //const accessToken = jwt.sign({ userId: user._id }, process.env.JWT_SECRET, { expiresIn: '480m' });
     //const refreshToken = jwt.sign({ userId: user._id }, process.env.REFRESH_SECRET, { expiresIn: '7d' });
