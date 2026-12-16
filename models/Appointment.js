@@ -23,6 +23,7 @@ const appointmentSchema = new mongoose.Schema({
   user_email_id: { type: String, required: true },
   regn_no: { type: String, unique: true },
   requested_by: personSchema,
+  created_by_role: { type: String, enum: ['admin', 'user'] },
   request_for: { type: String, enum: ['self', 'other'] },
   beneficiary: personSchema,
   guests: {
@@ -39,6 +40,8 @@ const appointmentSchema = new mongoose.Schema({
   ends_at: Date,
   meeting_title: String,
   meeting_location: String,
+  meeting_location_type: { type: String, enum: ['constituency', 'capital', 'other'] },
+  meeting_location_title: String,
   meeting_type: { type: String, enum: ['in_person', 'online'] },
   meet_space: { type: String, select: false },
   meet_code: { type: String, select: false },
@@ -65,6 +68,7 @@ const appointmentSchema = new mongoose.Schema({
 
 appointmentSchema.index({ leader_regd_mobile_no: 1, 'guests.user_id': 1 });
 appointmentSchema.index({ leader_regd_mobile_no: 1, user_email_id: 1 });
+appointmentSchema.index({ starts_at: 1 });
 
 appointmentSchema.pre('save', async function () {
   if (this.regn_no) return;

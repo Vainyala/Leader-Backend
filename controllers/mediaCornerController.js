@@ -181,7 +181,7 @@ exports.createMediaCorner = async (req, res) => {
 
     const isAboutCard = isAboutType(media_type);
     if (isAboutCard && (!mongoose.isObjectIdOrHexString(about_section_id) ||
-        !isAboutLink(media_url) || normalizedUserInput === 'Yes')) {
+      !isAboutLink(media_url) || normalizedUserInput === 'Yes')) {
       if (req.file) deleteFile(req.file.filename);
       return res.status(400).json({
         error: 'About cards require about_section_id, an optional HTTP(S) media_url, and user_input No.'
@@ -421,7 +421,7 @@ exports.getMediaCorner = async (req, res, next) => {
   const hostUrl =
     process.env.HOST_URL;
 
-
+console.log("hostUrl", hostUrl);
   logger.info(
     `[${requestId}] getMediaCorner -> leader=${leader_regd_mobile_no}, media_type=${media_type}, status=${status}`
   );
@@ -564,13 +564,13 @@ exports.getMediaCorner = async (req, res, next) => {
 
           obj.media_file_url =
             `${hostUrl}/media/${obj.media_file}`;
-
+ 
         } else {
 
           obj.media_file_url =
             null;
         }
-
+      //  console.log("updatedRecords", updatedRecords);
 
         obj.is_date_expired =
           obj.user_input === 'Yes' && Boolean(obj.to_date && obj.to_date < now);
@@ -781,7 +781,7 @@ exports.updateMediaCorner =
       const changesAboutType = updatePayload.media_type !== undefined &&
         isAboutCard !== isAboutType(updatePayload.media_type);
       if (changesAboutLink || changesAboutType ||
-          (isAboutCard && (!isAboutLink(updatePayload.media_url) || normalizeUserInput(user_input) === 'Yes'))) {
+        (isAboutCard && (!isAboutLink(updatePayload.media_url) || normalizeUserInput(user_input) === 'Yes'))) {
         if (req.file) deleteFile(req.file.filename);
         return res.status(400).json({ error: 'About cards keep their section and type, use HTTP(S) links, and have no response button.' });
       }
@@ -789,7 +789,7 @@ exports.updateMediaCorner =
 
       if (media_status !== undefined) {
         if (typeof media_status !== 'string' ||
-            !['active', 'inactive'].includes(media_status.trim().toLowerCase())) {
+          !['active', 'inactive'].includes(media_status.trim().toLowerCase())) {
           return res.status(400).json({
             error: 'media_status must be Active or Inactive. Expiry is determined by date.'
           });
@@ -894,7 +894,7 @@ exports.updateMediaCorner =
       }
 
       if (updatePayload.media_status === 'Active' &&
-          normalizedUserInput === 'Yes' && updatePayload.to_date < new Date()) {
+        normalizedUserInput === 'Yes' && updatePayload.to_date < new Date()) {
         return res.status(400).json({
           error: 'Provide a to_date of today or later to activate this media corner'
         });
@@ -1142,7 +1142,7 @@ exports.deleteMediaCornerImage =
 
 
 
-  
+
 
 
 

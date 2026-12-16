@@ -45,6 +45,8 @@ router.use(async (req, res, next) => {
 
 router.post('/', controller.createAppointment);
 router.get('/guests', controller.listEligibleGuests);
+router.get('/admin/invites', controller.getAdminInvites);
+router.patch('/admin/:regnNo/meeting', controller.updateAdminMeeting);
 router.get('/search', controller.findAppointment);
 router.get('/', controller.getAllAppointments);
 router.put('/', controller.updateAppointment);
