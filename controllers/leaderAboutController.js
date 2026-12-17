@@ -65,14 +65,20 @@ exports.getAbout = async (req, res, next) => {
     const sections = (about?.sections ?? []).filter(section => sectionType(section) === section_type);
     const cardsBySection = new Map(sections.map(section => [String(section._id), []]));
 
+    const isAdmin = req.user_type === 'admin' && req.user.user_type === 'admin';
+    const now = new Date();
     if (sections.length) {
       const filter = {
         leader_regd_mobile_no: leaderNumber,
         media_type: 'about',
         about_section_id: { $in: sections.map(section => section._id) }
       };
-      if (req.user_type !== 'admin' || req.user.user_type !== 'admin') {
+      if (!isAdmin) {
         filter.media_status = 'Active';
+        if (section_type === 'joinme') filter.$or = [
+          { joinme_application: { $ne: true } },
+          { joinme_application: true, user_input: 'Yes', from_date: { $lte: now }, to_date: { $gte: now } }
+        ];
       }
       const cards = await MediaCorner.find(filter).sort({ createdAt: -1, about_card_serial: -1 }).lean();
       for (const card of cards) {
@@ -88,10 +94,13 @@ exports.getAbout = async (req, res, next) => {
     const { latestStart } = timelineWindow();
     const results = sections.map((section, index) => {
       const allCards = sortMedia(cardsBySection.get(String(section._id)));
-      const history = allCards.filter(card => card.media_timeline && card.media_timeline < latestStart);
+      const isHistory = card => card.joinme_application
+        ? card.to_date && card.to_date < now
+        : card.media_timeline && card.media_timeline < latestStart;
+      const history = allCards.filter(isHistory);
       return {
         ...formatSection(section, index),
-        cards: allCards.filter(card => !card.media_timeline || card.media_timeline >= latestStart),
+        cards: allCards.filter(card => !isHistory(card)),
         total_count: allCards.length,
         history: groupMediaHistory(history)
       };
