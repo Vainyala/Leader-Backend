@@ -2,7 +2,11 @@ const mongoose = require('mongoose');
 const LeaderAbout = require('../models/LeaderAbout');
 const AboutSerialTracker = require('../models/AboutSerialTracker');
 const MediaCorner = require('../models/mediaCorner');
-const { timelineWindow, sortMedia, groupMediaHistory } = require('../utils/mediaTimeline');
+const { timelineWindow, sortMedia, groupMediaHistory, legacyTimelineDate } = require('../utils/mediaTimeline');
+
+function withTimeline(card) {
+  return { ...card, media_timeline: card.media_timeline ?? legacyTimelineDate(card) };
+}
 
 const sectionType = section => section.section_type ?? 'home';
 const formTypesByName = new Map([
@@ -100,9 +104,9 @@ exports.getAbout = async (req, res, next) => {
       const history = allCards.filter(isHistory);
       return {
         ...formatSection(section, index),
-        cards: allCards.filter(card => !isHistory(card)),
+        cards: allCards.filter(card => !isHistory(card)).map(withTimeline),
         total_count: allCards.length,
-        history: groupMediaHistory(history)
+        history: groupMediaHistory(history.map(withTimeline))
       };
     });
     return res.json({

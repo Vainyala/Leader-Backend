@@ -1,6 +1,13 @@
 const mongoose = require('mongoose');
 const LeaderCoordinates = require('./LeaderCoordinates');
 const { getISTDate } = require('../utils/helperFunctions');
+const { timelineWindow } = require('../utils/mediaTimeline');
+
+const mediaTypes = ['Home', 'Highlights', 'AN', 'LN', 'PG', 'Public', 'UE', 'DL', 'VE', 'AS', 'AW', 'about'];
+const mediaTypesByKey = new Map(mediaTypes.map(type => [type.toLowerCase(), type]));
+function normalizeMediaType(value) {
+  return typeof value === 'string' ? mediaTypesByKey.get(value.trim().toLowerCase()) : undefined;
+}
 
 const mediaCornerSchema = new mongoose.Schema(
   {
@@ -26,13 +33,15 @@ const mediaCornerSchema = new mongoose.Schema(
 
     media_type: {
       type: String,
-      required: true
+      required: true,
+      enum: mediaTypes,
+      set: value => normalizeMediaType(value) ?? value
     },
 
     about_section_id: mongoose.Schema.Types.ObjectId,
     about_card_serial: Number,
     joinme_application: { type: Boolean, default: false },
-    media_timeline: { type: Date, default: null },
+    media_timeline: { type: Date, required: true, default: () => new Date(timelineWindow().today) },
 
     media_status: {
       type: String,
@@ -87,6 +96,8 @@ mediaCornerSchema.index(
   { leader_regd_mobile_no: 1, about_section_id: 1, about_card_serial: 1 },
   { unique: true, partialFilterExpression: { media_type: 'about', about_card_serial: { $type: 'number' } } }
 );
+mediaCornerSchema.statics.normalizeMediaType = normalizeMediaType;
+mediaCornerSchema.statics.mediaTypes = mediaTypes;
 
 /**
  * Validate Media Corner before saving

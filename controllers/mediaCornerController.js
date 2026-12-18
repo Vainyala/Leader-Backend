@@ -11,7 +11,7 @@ const mongoose = require('mongoose');
 const LeaderAbout = require('../models/LeaderAbout');
 const AboutSerialTracker = require('../models/AboutSerialTracker');
 const notificationService = require('../services/notificationService');
-const { DAY_MS, parseMediaTimeline, timelineWindow, sortMedia, groupMediaHistory } =
+const { DAY_MS, parseMediaTimeline, timelineWindow, sortMedia, groupMediaHistory, legacyTimelineDate } =
   require('../utils/mediaTimeline');
 
 
@@ -61,7 +61,11 @@ const normalizeUserInput = (value) => {
   return 'No';
 };
 
-const isAboutType = (value) => ['about', 'aboutus'].includes(value);
+const isAboutType = value => mediaCorner.normalizeMediaType(value) === 'about';
+
+function invalidMediaType(res) {
+  return res.status(400).json({ error: 'Invalid media_type', allowed_media_types: mediaCorner.mediaTypes });
+}
 
 function isAboutLink(value) {
   if (value === undefined || value === null || value === '') return true;
@@ -131,6 +135,11 @@ exports.createMediaCorner = async (req, res) => {
       from_date = req.body.form_date,
       to_date
     } = req.body;
+    const canonicalType = mediaCorner.normalizeMediaType(media_type);
+    if (!canonicalType) {
+      if (req.file) deleteFile(req.file.filename);
+      return invalidMediaType(res);
+    }
     const mediaTimeline = parseMediaTimeline(req.body.media_timeline);
     if (mediaTimeline === undefined || (mediaTimeline && +mediaTimeline > timelineWindow().today)) {
       return res.status(400).json({ error: 'media_timeline must be a YYYY-MM-DD date up to today' });
@@ -291,9 +300,9 @@ exports.createMediaCorner = async (req, res) => {
       media_url:
         media_url || null,
 
-      media_type: isAboutCard ? 'about' : media_type,
+      media_type: canonicalType,
       ...(isJoinMe && normalizedUserInput === 'Yes' && { joinme_application: true }),
-      media_timeline: mediaTimeline,
+      media_timeline: mediaTimeline ?? new Date(timelineWindow().today),
 
       media_file:
         mediaFilePath,
@@ -413,9 +422,13 @@ exports.getMediaCorner = async (req, res, next) => {
 
   const {
     leader_regd_mobile_no,
-    media_type,
+    media_type: requestedType,
     status = 'latest'
   } = req.query;
+  const media_type = mediaCorner.normalizeMediaType(requestedType);
+  if (!media_type) return invalidMediaType(res);
+  // Canonical enum values contain letters only.
+  const mediaTypeFilter = new RegExp(`^${media_type}$`, 'i');
 
 
   const requestId =
@@ -501,7 +514,7 @@ console.log("hostUrl", hostUrl);
         { user_input: 'Yes', to_date: { $type: 'date', $lt: now } }
       ]
     };
-    const query = { leader_regd_mobile_no, media_type, $and: [] };
+    const query = { leader_regd_mobile_no, media_type: mediaTypeFilter, $and: [] };
 
     if (from_date !== undefined || to_date !== undefined) {
       const from = parseMediaTimeline(from_date);
@@ -549,9 +562,9 @@ console.log("hostUrl", hostUrl);
     }
 
     const [records, total] = await Promise.all([
-      mediaCorner.find(query).sort({ createdAt: -1 }),
+      mediaCorner.find(query).sort({ createdAt: -1 }).lean(),
       mediaCorner.countDocuments({
-        leader_regd_mobile_no, media_type, ...(visibility.length && { $and: visibility })
+        leader_regd_mobile_no, media_type: mediaTypeFilter, ...(visibility.length && { $and: visibility })
       })
     ]);
 
@@ -562,8 +575,9 @@ console.log("hostUrl", hostUrl);
     const updatedRecords =
       records.map((record) => {
 
-        const obj =
-          record.toObject();
+        const obj = { ...record };
+        obj.media_type = mediaCorner.normalizeMediaType(obj.media_type) ?? obj.media_type;
+        obj.media_timeline ??= legacyTimelineDate(obj);
 
 
         if (
@@ -777,11 +791,21 @@ exports.updateMediaCorner =
         if (mediaTimeline === undefined || (mediaTimeline && +mediaTimeline > timelineWindow().today)) {
           return res.status(400).json({ error: 'media_timeline must be a YYYY-MM-DD date up to today' });
         }
-        updatePayload.media_timeline = mediaTimeline;
+        updatePayload.media_timeline = mediaTimeline ?? new Date(timelineWindow().today);
+      } else if (!existing.media_timeline) {
+        updatePayload.media_timeline = legacyTimelineDate(existing);
       }
       const editableFields = ['media_header', 'media_narration', 'media_url', 'media_type', 'media_timestamp'];
       for (const field of editableFields) {
         if (Object.hasOwn(req.body, field)) updatePayload[field] = req.body[field];
+      }
+      if (Object.hasOwn(updatePayload, 'media_type')) {
+        const canonicalType = mediaCorner.normalizeMediaType(updatePayload.media_type);
+        if (!canonicalType) {
+          if (req.file) deleteFile(req.file.filename);
+          return invalidMediaType(res);
+        }
+        updatePayload.media_type = canonicalType;
       }
 
       const isAboutCard = existing.media_type === 'about';

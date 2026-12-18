@@ -8,12 +8,23 @@ const {
   updateTrackerFieldFalse
 } = require('../utils/updateTracker'); // 05/01/2026
 const notificationService = require('../services/notificationService');
+
+function validPassoutYear(value) {
+  return (typeof value === 'number' || typeof value === 'string') && /^\d{4}$/.test(String(value)) &&
+    Number(value) >= 1000 && Number(value) <= new Date().getFullYear();
+}
+
+function formatEducation(doc) {
+  const data = formatISTTimestamps(doc);
+  data.edu_qual?.sort((a, b) => (b.passout_year ?? 0) - (a.passout_year ?? 0));
+  return data;
+}
   
 //const validateUserType = require('../utils/validateUserType');
 
 exports.fetchEducation = async (req, res) => {
     console.log('fetchEducation: Request Query:', req.query );
-    leader_regd_mobile_no = req.query.leader_regd_mobile_no;
+    const leader_regd_mobile_no = req.query.leader_regd_mobile_no;
     const field_to_update = 'updatedEducation';
 
   try {
@@ -24,7 +35,7 @@ exports.fetchEducation = async (req, res) => {
 
     await updateTrackerFieldFalse(leader_regd_mobile_no, req.device_aaid, req.device_fingerprint, field_to_update);
 
-    const formattedData = formatISTTimestamps(data);
+    const formattedData = formatEducation(data);
     res.status(200).json({ leader_edu_data: formattedData });
   } catch (err) {
     console.error('Error fetching education data:', err);
@@ -49,6 +60,9 @@ exports.createEducation = async (req, res) => {
 
     if (!Array.isArray(edu_qual) || edu_qual.length === 0) {
       return res.status(400).json({ error: 'Please input at least one educational qualification, Try again.' });
+    }
+    if (edu_qual.some(entry => !validPassoutYear(entry?.passout_year))) {
+      return res.status(400).json({ error: 'Each qualification needs a valid passout_year' });
     }
 
     if (!edu_qual || !leader_regd_mobile_no) {
@@ -82,7 +96,7 @@ exports.createEducation = async (req, res) => {
     await updateTrackerFieldTrue(leader_regd_mobile_no, 'updatedEducation');
     notificationService.notifyLeaderChange(leader_regd_mobile_no, 'education details', 'added');
     
-    const formattedData = formatISTTimestamps(data);
+    const formattedData = formatEducation(data);
     res.status(201).json({ message: 'Education data created', leader_edu_data: formattedData });
   } catch (err) {
     if (err.message.includes('leader_regd_mobile_no') && err.message.includes('not found')) {
@@ -182,6 +196,9 @@ exports.addEducationEntry = async (req, res) => {
   }
   const { leader_regd_mobile_no } = req.body;
   const newEntry = req.body.edu_qual;
+  if (!validPassoutYear(newEntry?.passout_year)) {
+    return res.status(400).json({ error: 'Provide a valid passout_year' });
+  }
 
   try {
     const doc = await LeaderEducation.findOne({ leader_regd_mobile_no: leader_regd_mobile_no });
@@ -192,7 +209,8 @@ exports.addEducationEntry = async (req, res) => {
       entry.degree === newEntry.degree &&
       entry.college === newEntry.college &&
       entry.university === newEntry.university &&
-      entry.place === newEntry.place
+      entry.place === newEntry.place &&
+      entry.passout_year === Number(newEntry.passout_year)
     );
 
     if (isDuplicate) {
@@ -229,6 +247,10 @@ exports.updateEducationById = async (req, res) => {
   console.log('updateEducationById: Request Params: ', req.params, '  Request Body:', req.body );
   const { leader_regd_mobile_no, eduId } = req.body;
   const updatedFields = req.body.edu_qual;
+  if (!updatedFields || typeof updatedFields !== 'object' || Array.isArray(updatedFields) ||
+      (Object.hasOwn(updatedFields, 'passout_year') && !validPassoutYear(updatedFields.passout_year))) {
+    return res.status(400).json({ error: 'Provide edu_qual with a valid passout_year if changing it' });
+  }
 
   try {
     const doc = await LeaderEducation.findOne({ leader_regd_mobile_no: leader_regd_mobile_no });
