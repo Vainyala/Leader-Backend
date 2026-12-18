@@ -16,6 +16,13 @@ router.post('/sections/:sectionId/applications', (req, res, next) => {
   }
   return next();
 });
+router.post(['/joinme/applications/:applicationId/comments', '/joinme/applications/:applicationId/chat'],
+  (req, res, next) => {
+    const { message, ...identity } = req.body ?? {};
+    req.joinMeMessage = message;
+    req.body = identity;
+    return next();
+  });
 router.use(validateAppKey.readAdminIdentity, validateAppKey, authenticate, (req, res, next) => {
   if (req.client_regd_mobile_no !== req.user.leader_regd_mobile_no) {
     return res.status(403).json({ error: 'App key does not belong to this leader.' });
@@ -37,6 +44,9 @@ router.get('/joinme/districts', joinMe.getDistricts);
 router.get('/joinme/applications', joinMe.listApplications);
 router.get('/joinme/applications/summary', requireAdmin, joinMe.getApplicationSummary);
 router.get('/joinme/applications/:applicationId', joinMe.getApplication);
+router.post('/joinme/applications/:applicationId/comments', requireAdmin, joinMe.addComment);
+router.get('/joinme/applications/:applicationId/chat', joinMe.getChat);
+router.post('/joinme/applications/:applicationId/chat', joinMe.sendChatMessage);
 router.patch('/joinme/applications/:applicationId/status', requireAdmin, joinMe.updateApplicationStatus);
 router.get('/joinme/applications/:applicationId/attachment', joinMe.downloadAttachment);
 router.get('/sections/:sectionId/form', joinMe.requireJoinMeSection,
