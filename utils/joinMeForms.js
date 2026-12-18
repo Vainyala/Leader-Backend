@@ -42,6 +42,9 @@ const education = [
   field('qualification', 'Highest Qualification'),
   field('institution', 'Institution'),
   field('course', 'Course / Specialization'),
+  field('completion_year', 'Completion Year', 'year'),
+  field('grade', 'Grade / CGPA'),
+  field('percentage', 'Percentage', 'percentage'),
   field('skills', 'Skills', 'multiselect', { options: skills }),
   field('other_skills', 'Other Skills', 'textarea')
 ];
@@ -57,6 +60,7 @@ const forms = {
   volunteer: [
     { title: 'Personal Details', fields: personal },
     { title: 'Contact & Address', fields: contact },
+    { title: 'Education & Skills', fields: education },
     { title: 'Seva Preferences', fields: [
       field('interests', 'Areas of Interest', 'multiselect', { options: interests }),
       field('additional_notes', 'Anything else you would like to tell us?', 'textarea'),
@@ -102,6 +106,8 @@ function validText(type, value, options) {
     case 'email': return value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
     case 'tel': return value.length <= 30 && /^\+?\d{7,15}$/.test(value.replace(/[\s().-]/g, ''));
     case 'pin': return /^\d{6}$/.test(value);
+    case 'year': return /^(19|20)\d{2}$/.test(value) && Number(value) <= new Date().getFullYear();
+    case 'percentage': return /^\d{1,3}(\.\d{1,2})?$/.test(value) && Number(value) <= 100;
     case 'date': {
       const date = new Date(value);
       return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(+date) &&
@@ -112,4 +118,19 @@ function validText(type, value, options) {
   }
 }
 
-module.exports = { forms, states, validateApplication };
+function profileDefaults(formType, user) {
+  const profile = {
+    full_name: user.name, mobile: user.mobile, email: user.user_email_id,
+    address: user.address, state: user.state, district: user.district, pin_code: user.pincode
+  };
+  const defaults = {};
+  for (const { fields } of forms[formType]) {
+    for (const { name, type, options } of fields) {
+      const value = profile[name]?.trim?.();
+      if (value && validText(type, value, options)) defaults[name] = value;
+    }
+  }
+  return defaults;
+}
+
+module.exports = { forms, states, validateApplication, profileDefaults };

@@ -34,10 +34,14 @@ router.get('/', controller.getAbout);
 router.post('/sections', requireAdmin, controller.createSection);
 router.patch('/sections/order', requireAdmin, controller.reorderSections);
 router.get('/joinme/districts', joinMe.getDistricts);
-router.get('/sections/:sectionId/form', joinMe.requireJoinMeSection, joinMe.getForm);
-router.post('/sections/:sectionId/applications', joinMe.requireJoinMeSection, uploadApplication, joinMe.submit);
-router.get('/sections/:sectionId/applications', requireAdmin, joinMe.requireJoinMeSection, joinMe.listApplications);
-router.get('/sections/:sectionId/applications/:applicationId/attachment',
-  requireAdmin, joinMe.requireJoinMeSection, joinMe.downloadAttachment);
+router.get('/joinme/applications', joinMe.listApplications);
+router.get('/joinme/applications/summary', requireAdmin, joinMe.getApplicationSummary);
+router.get('/joinme/applications/:applicationId', joinMe.getApplication);
+router.patch('/joinme/applications/:applicationId/status', requireAdmin, joinMe.updateApplicationStatus);
+router.get('/joinme/applications/:applicationId/attachment', joinMe.downloadAttachment);
+router.get('/sections/:sectionId/form', joinMe.requireJoinMeSection,
+  joinMe.requireOpenApplicationCard, joinMe.getForm);
+router.post('/sections/:sectionId/applications', joinMe.requireJoinMeSection,
+  uploadApplication, joinMe.requireOpenApplicationCard, joinMe.submit);
 
 module.exports = router;

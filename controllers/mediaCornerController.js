@@ -128,7 +128,7 @@ exports.createMediaCorner = async (req, res) => {
       about_section_id,
       custom_text,
       user_input,
-      from_date,
+      from_date = req.body.form_date,
       to_date
     } = req.body;
     const mediaTimeline = parseMediaTimeline(req.body.media_timeline);
@@ -181,11 +181,23 @@ exports.createMediaCorner = async (req, res) => {
 
     const isAboutCard = isAboutType(media_type);
     if (isAboutCard && (!mongoose.isObjectIdOrHexString(about_section_id) ||
-        !isAboutLink(media_url) || normalizedUserInput === 'Yes')) {
+      !isAboutLink(media_url))) {
       if (req.file) deleteFile(req.file.filename);
       return res.status(400).json({
-        error: 'About cards require about_section_id, an optional HTTP(S) media_url, and user_input No.'
+        error: 'About cards require about_section_id and an optional HTTP(S) media_url.'
       });
+    }
+    const about = isAboutCard && await LeaderAbout.findOne({
+      _id: req.user.leader_regd_mobile_no, 'sections._id': about_section_id
+    }, { 'sections.$': 1 }).lean();
+    if (isAboutCard && !about?.sections?.length) {
+      if (req.file) deleteFile(req.file.filename);
+      return res.status(404).json({ error: 'About Us section not found for this leader.' });
+    }
+    const isJoinMe = about?.sections?.[0]?.section_type === 'joinme';
+    if (isAboutCard && !isJoinMe && normalizedUserInput === 'Yes') {
+      if (req.file) deleteFile(req.file.filename);
+      return res.status(400).json({ error: 'Only Join Me About cards can enable Apply.' });
     }
 
     // --------------------------------------------------------
@@ -194,8 +206,7 @@ exports.createMediaCorner = async (req, res) => {
     if (normalizedUserInput === 'Yes') {
 
       if (
-        !custom_text ||
-        !custom_text.trim()
+        !isJoinMe && (!custom_text || !custom_text.trim())
       ) {
 
         return res.status(400).json({
@@ -281,6 +292,7 @@ exports.createMediaCorner = async (req, res) => {
         media_url || null,
 
       media_type: isAboutCard ? 'about' : media_type,
+      ...(isJoinMe && normalizedUserInput === 'Yes' && { joinme_application: true }),
       media_timeline: mediaTimeline,
 
       media_file:
@@ -291,7 +303,7 @@ exports.createMediaCorner = async (req, res) => {
 
       custom_text:
         normalizedUserInput === 'Yes'
-          ? custom_text.trim()
+          ? (isJoinMe ? 'Apply' : custom_text.trim())
           : null,
 
       from_date:
@@ -306,14 +318,6 @@ exports.createMediaCorner = async (req, res) => {
     };
 
     if (isAboutCard) {
-      const sectionExists = await LeaderAbout.exists({
-        _id: req.user.leader_regd_mobile_no,
-        'sections._id': about_section_id
-      });
-      if (!sectionExists) {
-        if (req.file) deleteFile(req.file.filename);
-        return res.status(404).json({ error: 'About Us section not found for this leader.' });
-      }
       mediaData.about_section_id = about_section_id;
       mediaData.about_card_serial = await AboutSerialTracker.nextSerial(
         req.user.leader_regd_mobile_no, about_section_id
@@ -421,7 +425,7 @@ exports.getMediaCorner = async (req, res, next) => {
   const hostUrl =
     process.env.HOST_URL;
 
-
+console.log("hostUrl", hostUrl);
   logger.info(
     `[${requestId}] getMediaCorner -> leader=${leader_regd_mobile_no}, media_type=${media_type}, status=${status}`
   );
@@ -511,12 +515,17 @@ exports.getMediaCorner = async (req, res, next) => {
     }
 
     if (status === 'latest') {
-      query.$and.push(
-        dateRange(latestStart, tomorrow),
-        { $nor: history.$or }
-      );
+      query.$and.push({ $or: [
+        { $and: [{ joinme_application: { $ne: true } }, dateRange(latestStart, tomorrow),
+          { $nor: history.$or }] },
+        { joinme_application: true, user_input: 'Yes', to_date: { $gte: now },
+          media_status: { $ne: 'Expired' } }
+      ] });
     } else if (status === 'history') {
-      query.$and.push(history);
+      query.$and.push({ $or: [
+        { joinme_application: { $ne: true }, ...history },
+        { joinme_application: true, to_date: { $type: 'date', $lt: now } }
+      ] });
     } else {
       query.media_status = 'Inactive';
     }
@@ -527,7 +536,7 @@ exports.getMediaCorner = async (req, res, next) => {
         { $or: [{ media_status: 'Active' }, { media_status: { $exists: false } }] },
         {
           $or: [
-            { user_input: { $ne: 'Yes' } },
+            { user_input: { $ne: 'Yes' }, joinme_application: { $ne: true } },
             { user_input: 'Yes', from_date: { $lte: now }, to_date: { $gte: now } }
           ]
         }
@@ -564,13 +573,13 @@ exports.getMediaCorner = async (req, res, next) => {
 
           obj.media_file_url =
             `${hostUrl}/media/${obj.media_file}`;
-
+ 
         } else {
 
           obj.media_file_url =
             null;
         }
-
+      //  console.log("updatedRecords", updatedRecords);
 
         obj.is_date_expired =
           obj.user_input === 'Yes' && Boolean(obj.to_date && obj.to_date < now);
@@ -709,7 +718,7 @@ exports.updateMediaCorner =
         id,
         user_input,
         custom_text,
-        from_date,
+        from_date = req.body.form_date,
         to_date,
         media_status
       } = req.body;
@@ -776,20 +785,25 @@ exports.updateMediaCorner =
       }
 
       const isAboutCard = existing.media_type === 'about';
+      const isJoinMe = isAboutCard && Boolean(await LeaderAbout.exists({
+        _id: req.user.leader_regd_mobile_no,
+        sections: { $elemMatch: { _id: existing.about_section_id, section_type: 'joinme' } }
+      }));
       const changesAboutLink = Object.hasOwn(req.body, 'about_section_id') &&
         String(existing.about_section_id) !== String(req.body.about_section_id);
       const changesAboutType = updatePayload.media_type !== undefined &&
         isAboutCard !== isAboutType(updatePayload.media_type);
       if (changesAboutLink || changesAboutType ||
-          (isAboutCard && (!isAboutLink(updatePayload.media_url) || normalizeUserInput(user_input) === 'Yes'))) {
+        (isAboutCard && (!isAboutLink(updatePayload.media_url) ||
+          (!isJoinMe && normalizeUserInput(user_input) === 'Yes')))) {
         if (req.file) deleteFile(req.file.filename);
-        return res.status(400).json({ error: 'About cards keep their section and type, use HTTP(S) links, and have no response button.' });
+        return res.status(400).json({ error: 'About cards keep their section and type. Only Join Me cards can enable Apply.' });
       }
       if (isAboutCard) updatePayload.media_type = 'about';
 
       if (media_status !== undefined) {
         if (typeof media_status !== 'string' ||
-            !['active', 'inactive'].includes(media_status.trim().toLowerCase())) {
+          !['active', 'inactive'].includes(media_status.trim().toLowerCase())) {
           return res.status(400).json({
             error: 'media_status must be Active or Inactive. Expiry is determined by date.'
           });
@@ -811,6 +825,7 @@ exports.updateMediaCorner =
 
       updatePayload.user_input =
         normalizedUserInput;
+      if (isJoinMe && normalizedUserInput === 'Yes') updatePayload.joinme_application = true;
 
 
       // ------------------------------------------------------
@@ -818,10 +833,8 @@ exports.updateMediaCorner =
       // ------------------------------------------------------
       if (normalizedUserInput === 'Yes') {
 
-        const finalCustomText =
-          custom_text !== undefined
-            ? custom_text
-            : existing.custom_text;
+        const finalCustomText = isJoinMe ? 'Apply'
+          : (custom_text !== undefined ? custom_text : existing.custom_text);
 
 
         const finalFromDate =
@@ -891,10 +904,14 @@ exports.updateMediaCorner =
 
         updatePayload.to_date =
           toDate;
+        if (isJoinMe && media_status === undefined && existing.media_status === 'Expired' &&
+            to_date !== undefined && toDate >= new Date()) {
+          updatePayload.media_status = 'Active';
+        }
       }
 
       if (updatePayload.media_status === 'Active' &&
-          normalizedUserInput === 'Yes' && updatePayload.to_date < new Date()) {
+        normalizedUserInput === 'Yes' && updatePayload.to_date < new Date()) {
         return res.status(400).json({
           error: 'Provide a to_date of today or later to activate this media corner'
         });
@@ -1142,7 +1159,7 @@ exports.deleteMediaCornerImage =
 
 
 
-  
+
 
 
 
