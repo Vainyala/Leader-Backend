@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const LeaderAbout = require('../models/LeaderAbout');
 const JoinMeApplication = require('../models/JoinMeApplication');
+const ApplicationMessage = require('../models/JoinMeApplicationMessage');
 const MediaCorner = require('../models/mediaCorner');
 const Pincode = require('../models/Pincodes');
 const User = require('../models/User');
@@ -56,6 +57,87 @@ function visibleScope(req) {
 function formatApplication(application) {
   return { ...application, application_for: application.application_for ?? 'self',
     status: application.status ?? 'pending' };
+}
+
+async function includeConversation(applications) {
+  if (!applications.length) return [];
+  const ids = applications.map(application => application._id);
+  const [comments, startedChats] = await Promise.all([
+    ApplicationMessage.find({ application_id: { $in: ids }, kind: 'comment' })
+      .sort({ createdAt: 1, _id: 1 }).lean(),
+    ApplicationMessage.distinct('application_id', {
+      application_id: { $in: ids }, kind: 'chat', sender_role: 'admin'
+    })
+  ]);
+  const started = new Set(startedChats.map(String));
+  const entries = new Map(ids.map(id => [String(id), []]));
+  for (const comment of comments) entries.get(String(comment.application_id)).push(comment);
+  return applications.map(application => {
+    const id = String(application._id);
+    return { ...formatApplication(application), comments: entries.get(id), chat_started: started.has(id) };
+  });
+}
+
+function applicationMessageRoute(handler) {
+  return route(async (req, res) => {
+    const { applicationId } = req.params;
+    if (!mongoose.isObjectIdOrHexString(applicationId)) {
+      return res.status(400).json({ error: 'Invalid application ID' });
+    }
+    const application = await JoinMeApplication.findOne({ ...visibleScope(req), _id: applicationId }).lean();
+    if (!application) return res.status(404).json({ error: 'Application not found' });
+    return handler(req, res, application);
+  });
+}
+
+function adminChatFilter(application) {
+  return { application_id: application._id, kind: 'chat', sender_role: 'admin' };
+}
+
+function saveMessage(kind) {
+  return applicationMessageRoute(async (req, res, application) => {
+    const isAdmin = req.user_type === 'admin' && req.user.user_type === 'admin';
+    if (!isAdmin && kind === 'comment') {
+      return res.status(403).json({ error: 'Only the admin can add an application comment' });
+    }
+    const message = typeof req.joinMeMessage === 'string' ? req.joinMeMessage.trim() : '';
+    if (!message || message.length > 2000) {
+      return res.status(400).json({ error: 'Provide a message of 1 to 2000 characters' });
+    }
+
+    let recipientId = application.user_id ?? application.applicant_id;
+    if (!isAdmin) {
+      const first = await ApplicationMessage.findOne(adminChatFilter(application))
+        .sort({ createdAt: 1, _id: 1 }).select('sender_id').lean();
+      if (!first) return res.status(403).json({ error: 'The admin must start this chat' });
+      recipientId = first.sender_id;
+    }
+
+    const entry = await ApplicationMessage.create({
+      application_id: application._id, kind, message,
+      sender_id: req.user._id, sender_role: isAdmin ? 'admin' : 'user', sender_name: req.user.name
+    });
+    let notification_saved = false;
+    try {
+      const user = recipientId && await User.findOne({
+        _id: recipientId, leader_regd_mobile_no: application.leader_regd_mobile_no
+      }).select('_id leader_regd_mobile_no fcm_token');
+      if (user && String(user._id) !== String(req.user._id)) {
+        notification_saved = Boolean(await notifyUser({
+          user, title: kind === 'comment' ? 'New application comment' : 'New application chat message',
+          body: kind === 'comment'
+            ? 'The admin commented on your application. Open LeaderApp to read it.'
+            : 'Open LeaderApp to read the new message about this application.',
+          type: kind === 'comment' ? 'joinme_application_comment' : 'joinme_application_chat',
+          reference_id: application._id,
+          data: { application_id: String(application._id), message_id: String(entry._id) }
+        }));
+      }
+    } catch (error) {
+      console.warn('Join Me message notification failed:', error.name);
+    }
+    return res.status(201).json({ entry, notification_saved });
+  });
 }
 
 exports.requireJoinMeSection = route(async (req, res, next) => {
@@ -233,7 +315,7 @@ exports.listApplications = route(async (req, res) => {
   const applications = await JoinMeApplication.find(filter)
     .sort({ createdAt: -1, _id: -1 }).skip((page - 1) * 25).limit(26).lean();
   return res.json({
-    applications: applications.slice(0, 25).map(formatApplication),
+    applications: await includeConversation(applications.slice(0, 25)),
     page, has_more: applications.length > 25
   });
 });
@@ -245,7 +327,25 @@ exports.getApplication = route(async (req, res) => {
   }
   const application = await JoinMeApplication.findOne({ ...visibleScope(req), _id: applicationId }).lean();
   if (!application) return res.status(404).json({ error: 'Application not found' });
-  return res.json(formatApplication(application));
+  const [result] = await includeConversation([application]);
+  return res.json(result);
+});
+
+exports.addComment = saveMessage('comment');
+exports.sendChatMessage = saveMessage('chat');
+
+exports.getChat = applicationMessageRoute(async (req, res, application) => {
+  const page = Number(req.query.page ?? 1);
+  if (!Number.isSafeInteger(page) || page < 1 || page > 10000) {
+    return res.status(400).json({ error: 'Invalid page' });
+  }
+  const chat_started = Boolean(await ApplicationMessage.exists(adminChatFilter(application)));
+  if (!chat_started) return res.json({ chat_started, messages: [], page, has_more: false });
+
+  const messages = await ApplicationMessage.find({ application_id: application._id, kind: 'chat' })
+    .sort({ createdAt: -1, _id: -1 }).skip((page - 1) * 25).limit(26).lean();
+  return res.json({ chat_started, messages: messages.slice(0, 25).reverse(), page,
+    has_more: messages.length > 25 });
 });
 
 exports.getApplicationSummary = route(async (req, res) => {

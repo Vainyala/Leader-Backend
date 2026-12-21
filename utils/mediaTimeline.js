@@ -17,6 +17,13 @@ function mediaDate(record) {
   return record.media_timeline ?? record.createdAt;
 }
 
+function legacyTimelineDate(record) {
+  const createdAt = new Date(record.createdAt);
+  return Number.isFinite(+createdAt)
+    ? new Date(createdAt.toISOString().slice(0, 10))
+    : new Date(timelineWindow().today);
+}
+
 function sortMedia(records) {
   return records.sort((a, b) => new Date(mediaDate(b)) - new Date(mediaDate(a)) ||
     new Date(b.createdAt) - new Date(a.createdAt));
@@ -35,4 +42,4 @@ function groupMediaHistory(records) {
   }));
 }
 
-module.exports = { DAY_MS, parseMediaTimeline, timelineWindow, sortMedia, groupMediaHistory };
+module.exports = { DAY_MS, parseMediaTimeline, timelineWindow, sortMedia, groupMediaHistory, legacyTimelineDate };

@@ -10,7 +10,8 @@ const educationSchema = new mongoose.Schema({
     degree: String,
     college: String,
     university: String,
-    place: String
+    place: String,
+    passout_year: { type: Number, min: 1000, max: 9999, validate: Number.isInteger }
     }
   ]
 }, 
