@@ -1,4 +1,18 @@
-const mailer = require('../config/mailer');
+const MEET_RELEASE_MS = 15 * 60_000;
+const googleConnection = require('./leaderGoogleMeetConnection');
+
+async function meetApiError(response) {
+  const payload = await response.json().catch(() => null);
+  const error = payload?.error;
+  const details = Array.isArray(error?.details) ? error.details : [];
+  const labels = [
+    error?.status,
+    ...details.filter(detail => detail?.['@type'] === 'type.googleapis.com/google.rpc.ErrorInfo')
+      .map(detail => detail.reason)
+  ].filter(label => typeof label === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(label));
+  const reason = [...new Set(labels)].join(', ');
+  return new Error(`Meet API returned HTTP ${response.status}${reason ? ` (${reason})` : ''}`);
+}
 
 function emailPage() {
   const url = new URL(process.env.APPOINTMENT_APP_URL);
@@ -8,45 +22,28 @@ function emailPage() {
   return url;
 }
 
-async function createSpace() {
-  const { GOOGLE_MEET_CLIENT_ID, GOOGLE_MEET_CLIENT_SECRET, GOOGLE_MEET_REFRESH_TOKEN } = process.env;
-  console.log('Creating Google Meet space with client ID:', GOOGLE_MEET_CLIENT_ID, 'secret:', GOOGLE_MEET_CLIENT_SECRET ? '***' : '(not set)', 'refresh token:', GOOGLE_MEET_REFRESH_TOKEN ? '***' : '(not set)');
-  if (!GOOGLE_MEET_CLIENT_ID || !GOOGLE_MEET_CLIENT_SECRET || !GOOGLE_MEET_REFRESH_TOKEN) {
-    throw new Error('Google Meet OAuth is not configured');
-  }
-
-  const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    body: new URLSearchParams({
-      client_id: GOOGLE_MEET_CLIENT_ID,
-      client_secret: GOOGLE_MEET_CLIENT_SECRET,
-      refresh_token: GOOGLE_MEET_REFRESH_TOKEN,
-      grant_type: 'refresh_token'
-    }),
-    signal: AbortSignal.timeout(10000)
-  });
-  if (!tokenResponse.ok) throw new Error(`Meet OAuth returned HTTP ${tokenResponse.status}`);
-  const { access_token } = await tokenResponse.json();
-
+async function createSpace(leader) {
+  const accessToken = await googleConnection.accessToken(leader);
   const response = await fetch('https://meet.googleapis.com/v2/spaces', {
     method: 'POST',
-    headers: { Authorization: `Bearer ${access_token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      config: { accessType: 'RESTRICTED', entryPointAccess: 'CREATOR_APP_ONLY' }
-    }),
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    // Use the connected account's Google Meet defaults for the pilot.
+    body: JSON.stringify({}),
     signal: AbortSignal.timeout(10000)
   });
-  if (!response.ok) throw new Error(`Meet API returned HTTP ${response.status}`);
+  if (!response.ok) throw await meetApiError(response);
   const space = await response.json();
-  if (!space.name || !space.meetingCode ||
-      space.config?.entryPointAccess !== 'CREATOR_APP_ONLY' ||
-      space.config?.accessType !== 'RESTRICTED') {
-    throw new Error('Meet did not confirm the required access settings');
+  if (!space.name || !/^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(space.meetingCode)) {
+    throw new Error('Meet did not return a valid meeting space and code');
   }
-  return { meet_space: space.name, meet_code: space.meetingCode };
+  return {
+    meet_space: space.name, meet_code: space.meetingCode,
+    meet_link: `https://meet.google.com/${space.meetingCode}`
+  };
 }
 
 async function emailInvite(user, appointment) {
+  const mailer = require('../config/mailer');
   const page = emailPage();
   page.searchParams.set('regn_no', appointment.regn_no);
   page.searchParams.delete('rsvp');
@@ -69,4 +66,4 @@ async function emailInvite(user, appointment) {
   });
 }
 
-module.exports = { createSpace, emailInvite, emailPage };
+module.exports = { createSpace, emailInvite, emailPage, MEET_RELEASE_MS };

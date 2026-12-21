@@ -3,6 +3,8 @@ const AuditLog = require('../models/auditLog');
 const User = require('../models/User');
 const Contactus = require('../models/LeaderContactus');
 const notificationService = require('../services/notificationService');
+const { createSpace, MEET_RELEASE_MS } = require('../services/appointmentMeetingService');
+const googleConnection = require('../services/leaderGoogleMeetConnection');
 
 const profileFields = ['name', 'user_email_id', 'mobile', 'fh_name', 'address', 'city',
   'district', 'state', 'pincode', 'post_office'];
@@ -86,12 +88,7 @@ function parseTime(value, field) {
 async function resolveMeetingLocation(req, body, existing, meetingType) {
   if (meetingType === 'online') {
     return {
-      meeting_location: cleanText(
-        body.meeting_location ?? (existing.meeting_type === 'online' ? existing.meeting_location : undefined)
-          ?? 'Online',
-        'meeting_location',
-        500
-      ) || 'Online',
+      meeting_location: 'Online',
       meeting_location_type: undefined,
       meeting_location_title: undefined
     };
@@ -100,6 +97,7 @@ async function resolveMeetingLocation(req, body, existing, meetingType) {
   const locationType = hasOwn(body, 'meeting_location_type')
     ? body.meeting_location_type
     : existing.meeting_location_type ?? 'other';
+    console.log('Meeting location type:', locationType); // Debugging line
   if (!['constituency', 'capital', 'other'].includes(locationType)) {
     fail(400, 'Choose constituency, capital or other as meeting_location_type');
   }
@@ -108,6 +106,7 @@ async function resolveMeetingLocation(req, body, existing, meetingType) {
     const previousAddress = existing.meeting_type === 'in_person' &&
       (existing.meeting_location_type ?? 'other') === 'other' ? existing.meeting_location : undefined;
     const address = cleanText(body.meeting_location ?? previousAddress ?? '', 'meeting_location', 500);
+    console.log('Resolved meeting location:', { locationType, address, previousAddress }); // Debugging line
     if (!address) fail(400, 'Enter an address for the Other location');
     return {
       meeting_location: address, meeting_location_type: 'other', meeting_location_title: undefined
@@ -126,6 +125,7 @@ async function resolveMeetingLocation(req, body, existing, meetingType) {
   const prefix = locationType === 'capital' ? 'capital_off_' : 'const_off_';
   const addressLines = ['address1', 'address2', 'address3']
     .map(field => contact?.[prefix + field]?.trim()).filter(Boolean);
+    console.log('Address Lines:', addressLines , contact, prefix); // Debugging line
   if (!addressLines.length) fail(400, 'Set the selected office address in Contact Us first');
 
   return {
@@ -146,6 +146,9 @@ async function meetingDetails(req, body, existing = {}) {
   }
   const meeting_type = body.meeting_type ?? existing.meeting_type ?? 'in_person';
   if (!['in_person', 'online'].includes(meeting_type)) fail(400, 'Invalid meeting_type');
+  if (!isAdmin(req) && (meeting_type === 'online' || body.google_meet === true || hasOwn(body, 'meet_link'))) {
+    fail(403, 'Users can only book face-to-face appointments. Ask your admin to arrange an online meeting.');
+  }
 
   const meeting_title = cleanText(body.meeting_title ?? existing.meeting_title ?? '', 'meeting_title');
   const meeting_purpose = cleanText(
@@ -198,35 +201,51 @@ function guestSnapshots(users) {
   return users.map((user) => ({ user_id: user._id, name: user.name, status: 'Pending' }));
 }
 
-// The OAuth implementation stays in appointmentMeetingService for later use.
-function configureMeeting(body, details, existing = {}) {
+async function configureMeeting(req, body, details, existing = {}) {
   if (hasOwn(body, 'google_meet') && typeof body.google_meet !== 'boolean') {
     fail(400, 'google_meet must be true or false');
   }
   if (body.google_meet && details.meeting_type !== 'online') {
     fail(400, 'Google Meet requires an online appointment');
   }
-  const enabled = details.meeting_type === 'online' && (body.google_meet ?? existing.has_google_meet);
-  const hasLink = hasOwn(body, 'meet_link');
-  if (!enabled) {
-    if (hasLink) fail(400, 'Enable Google Meet on an online appointment to supply meet_link');
+  if (hasOwn(body, 'meet_link')) fail(400, 'Google Meet links are generated automatically');
+  if (details.meeting_type !== 'online') {
     return { has_google_meet: false, meet_link: undefined, meet_space: undefined, meet_code: undefined };
   }
-  if (!hasLink && existing.meet_code) return { has_google_meet: true };
-
-  const link = cleanText(hasLink ? body.meet_link : existing.meet_link ?? '', 'meet_link', 2048);
-  let url;
+  if (existing.meeting_type === 'online' && existing.meet_link) return { has_google_meet: true };
   try {
-    url = new URL(link);
-  } catch {
-    fail(400, 'Enter a valid Google Meet URL in meet_link');
+    return { has_google_meet: true, ...await createSpace(req.user.leader_regd_mobile_no) };
+  } catch (error) {
+    if (error.appointmentStatus) throw error;
+    console.warn('Appointment Meet setup failed:', error.message);
+    fail(503, 'Google Meet is unavailable. The appointment was not changed.');
   }
-  if (url.origin !== 'https://meet.google.com' || url.username || url.password ||
-      !/^\/[a-z]{3}-[a-z]{4}-[a-z]{3}\/?$/i.test(url.pathname)) {
-    fail(400, 'Enter a valid Google Meet URL in meet_link');
-  }
-  return { has_google_meet: true, meet_link: url.href, meet_space: undefined, meet_code: undefined };
 }
+
+exports.beginGoogleMeetConnection = route(async (req, res) => {
+  if (!isAdmin(req)) fail(403, 'Admin access is required');
+  res.set('Cache-Control', 'no-store');
+  const googleEmail = typeof req.body?.google_email === 'string'
+    ? req.body.google_email.trim().toLowerCase() : '';
+  if (googleEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(googleEmail)) {
+    fail(400, 'Provide the Google account email as google_email');
+  }
+  return res.json(await googleConnection.begin({
+    leader: req.user.leader_regd_mobile_no, adminId: req.user._id,
+    ownerId: req.appointmentOwnerId, googleEmail
+  }));
+});
+
+exports.getGoogleMeetConnection = route(async (req, res) => {
+  if (!isAdmin(req)) fail(403, 'Admin access is required');
+  res.set('Cache-Control', 'no-store');
+  return res.json(await googleConnection.status(req.user.leader_regd_mobile_no));
+});
+
+exports.completeGoogleMeetConnection = route(async (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  return res.json(await googleConnection.complete(req.query));
+});
 
 function scope(req) {
   const filter = { leader_regd_mobile_no: req.user.leader_regd_mobile_no };
@@ -273,6 +292,16 @@ function publicAppointment(appointment, req) {
   delete result.meet_space;
   delete result.meet_link;
   const myGuest = result.guests?.find((guest) => sameId(guest.user_id, req.user._id));
+  if (result.meeting_type === 'online') {
+    result.meeting_location = 'Online';
+    if (result.has_google_meet && result.starts_at && result.ends_at) {
+      const availableAt = new Date(+result.starts_at - MEET_RELEASE_MS);
+      result.meet_available_at = availableAt;
+      result.meet_link_available = myGuest?.status !== 'Rejected' &&
+        !['Cancelled', 'Rejected'].includes(result.status) && result.ends_at > new Date() &&
+        (isAdmin(req) || availableAt <= new Date());
+    }
+  }
   if (result.requested_by) result.my_rsvp_status = myGuest?.status ?? null;
 
   if (!isAdmin(req) && myGuest && !sameId(result.requested_by?.user_id, req.user._id)) {
@@ -300,6 +329,7 @@ async function audit(req, appointment, action) {
 }
 
 async function invite(appointment, guests, title) {
+  guests = guests.filter(user => user.leader_regd_mobile_no === appointment.leader_regd_mobile_no);
   const delivery = { notifications_failed: 0, emails_failed: 0 };
   for (let index = 0; index < guests.length; index += 25) {
     await Promise.all(guests.slice(index, index + 25).map(async (user) => {
@@ -331,7 +361,7 @@ exports.createAppointment = route(async (req, res) => {
   const person = request.beneficiary ?? accountSnapshot(req.user);
   const details = await meetingDetails(req, body);
   const guests = await resolveGuests(req, body.guest_user_ids);
-  const meet = configureMeeting(body, details);
+  const meet = await configureMeeting(req, body, details);
   if (details.starts_at <= new Date()) fail(409, 'The meeting start time has passed');
 
   const appointment = await Appointment.create({
@@ -436,6 +466,9 @@ exports.updateAppointment = route(async (req, res) => {
   }
 
   if (!sameId(appointment.requested_by.user_id, req.user._id)) fail(403, 'Only the requester can edit details');
+  if (!isAdmin(req) && appointment.meeting_type === 'online') {
+    fail(403, 'Only the admin can edit an online appointment');
+  }
   if (hasOwn(body, 'status')) fail(400, 'Use PATCH /status to respond to an invitation');
   if (appointment.details_locked || appointment.status !== 'Pending' || appointment.starts_at <= new Date()) {
     fail(409, 'Details can only be edited before any guest responds and before the meeting starts');
@@ -455,7 +488,7 @@ exports.updateAppointment = route(async (req, res) => {
     user_status: eligibleStatus,
     _id: { $in: oldGuestIds }
   });
-  const meet = configureMeeting(body, details, appointment);
+  const meet = await configureMeeting(req, body, details, appointment);
   if (appointment.starts_at <= new Date() || details.starts_at <= new Date()) {
     fail(409, 'The meeting start time has passed');
   }
@@ -496,7 +529,8 @@ exports.updateAdminMeeting = route(async (req, res) => {
   if (appointment.status === 'Cancelled') fail(409, 'This meeting is cancelled');
 
   const details = await meetingDetails(req, changes, appointment);
-  const meet = configureMeeting(changes, details, appointment);
+  const becameOnline = appointment.meeting_type !== 'online' && details.meeting_type === 'online';
+  const meet = await configureMeeting(req, changes, details, appointment);
   if (appointment.starts_at <= new Date() || details.starts_at <= new Date()) {
     fail(409, 'This meeting has already started');
   }
@@ -523,7 +557,9 @@ exports.updateAdminMeeting = route(async (req, res) => {
     Promise.allSettled(recipients.map(user => notificationService.notifyUser({
       user,
       title: 'Appointment updated',
-      body: `${appointment.meeting_title} is now scheduled for ${starts} IST at ${appointment.meeting_location}. Open LeaderApp for details.`,
+      body: becameOnline
+        ? `${appointment.meeting_title} has changed to an online meeting at ${starts} IST. The join link opens in LeaderApp 15 minutes before it starts.`
+        : `${appointment.meeting_title} is now scheduled for ${starts} IST at ${appointment.meeting_location}. Open LeaderApp for details.`,
       type: 'appointment_update',
       reference_id: appointment.regn_no,
       data: { regn_no: appointment.regn_no, starts_at: appointment.starts_at.toISOString() }
@@ -566,16 +602,23 @@ exports.joinAppointment = route(async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const appointment = await Appointment.findOne(byRegistration(req, req.query.regn_no))
     .select('+meet_code +meet_space +meet_link');
-    console.log('Join appointment request:', req.query.regn_no, 'user:', req.user._id, 'appointment:', appointment);
   if (!appointment) fail(404, 'Appointment not found');
   const creator = appointment.requested_by
     ? sameId(appointment.requested_by.user_id, req.user._id)
     : isAdmin(req) || appointment.user_email_id === req.user.user_email_id;
   const guest = appointment.guests?.find((entry) => sameId(entry.user_id, req.user._id));
-  console.log('Join appointment:', appointment.regn_no, 'creator:', creator, 'guest:', guest?.status);
   if (!creator && (!guest || guest.status === 'Rejected')) fail(403, 'Meeting access denied');
   if (appointment.ends_at <= new Date()) fail(410, 'This meeting has ended');
-  if (!appointment.has_google_meet) fail(404, 'No Google Meet link available');
+  if (appointment.meeting_type !== 'online' || !appointment.has_google_meet ||
+      !appointment.starts_at || !appointment.ends_at) fail(404, 'No Google Meet link available');
+  if (['Cancelled', 'Rejected'].includes(appointment.status)) fail(409, 'This meeting is unavailable');
+  const availableAt = new Date(+appointment.starts_at - MEET_RELEASE_MS);
+  if (!isAdmin(req) && availableAt > new Date()) {
+    return res.status(403).json({
+      error: 'The meeting link opens 15 minutes before the appointment starts',
+      meet_available_at: availableAt
+    });
+  }
   if (appointment.meet_link) {
     return res.json({ provider: 'google_meet', meet_link: appointment.meet_link });
   }
