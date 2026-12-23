@@ -19,6 +19,7 @@ function fail(status, message) {
 
 function route(handler) {
   return async (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
     try {
       return await handler(req, res);
     } catch (err) {
@@ -286,6 +287,13 @@ function statusFilter(req) {
   };
 }
 
+function canJoinAppointment(appointment, req, guest) {
+  const creator = appointment.requested_by
+    ? sameId(appointment.requested_by.user_id, req.user._id)
+    : isAdmin(req) || appointment.user_email_id === req.user.user_email_id;
+  return creator || Boolean(guest && guest.status !== 'Rejected');
+}
+
 function publicAppointment(appointment, req) {
   const result = appointment.toObject();
   delete result.meet_code;
@@ -297,9 +305,15 @@ function publicAppointment(appointment, req) {
     if (result.has_google_meet && result.starts_at && result.ends_at) {
       const availableAt = new Date(+result.starts_at - MEET_RELEASE_MS);
       result.meet_available_at = availableAt;
-      result.meet_link_available = myGuest?.status !== 'Rejected' &&
-        !['Cancelled', 'Rejected'].includes(result.status) && result.ends_at > new Date() &&
-        (isAdmin(req) || availableAt <= new Date());
+      const now = new Date();
+      const eligible = canJoinAppointment(result, req, myGuest) &&
+        !['Cancelled', 'Rejected'].includes(result.status) && result.ends_at > now;
+      result.meet_link_available = eligible && (isAdmin(req) || availableAt <= now);
+      if (result.meet_link_available && appointment.meet_link) {
+        result.meet_link = appointment.meet_link;
+      } else if (eligible && !isAdmin(req) && availableAt > now) {
+        result.meet_link_message = 'The meeting link opens 15 minutes before the appointment starts';
+      }
     }
   }
   if (result.requested_by) result.my_rsvp_status = myGuest?.status ?? null;
@@ -390,14 +404,15 @@ exports.createAppointment = route(async (req, res) => {
 });
 
 exports.getAllAppointments = route(async (req, res) => {
-  const entries = await Appointment.find(statusFilter(req)).sort({ createdAt: -1 });
+  const entries = await Appointment.find(statusFilter(req)).select('+meet_link').sort({ createdAt: -1 });
   return res.json(entries.map((entry) => publicAppointment(entry, req)));
 });
 
 exports.getAdminInvites = route(async (req, res) => {
   if (!isAdmin(req)) fail(403, 'Admin access is required');
 
-  const appointments = await Appointment.find(statusFilter(req)).sort({ starts_at: -1, createdAt: -1 });
+  const appointments = await Appointment.find(statusFilter(req)).select('+meet_link')
+    .sort({ starts_at: -1, createdAt: -1 });
   const user_invites = [];
   const admin_invites = [];
   for (const appointment of appointments) {
@@ -412,7 +427,7 @@ exports.getAdminInvites = route(async (req, res) => {
 });
 
 exports.findAppointment = route(async (req, res) => {
-  const entry = await Appointment.findOne(byRegistration(req, req.query.regn_no));
+  const entry = await Appointment.findOne(byRegistration(req, req.query.regn_no)).select('+meet_link');
   if (!entry) fail(404, 'Appointment not found');
   return res.json(publicAppointment(entry, req));
 });
@@ -579,7 +594,7 @@ exports.updateStatus = route(async (req, res) => {
   const { regn_no, status } = req.body ?? {};
   console.log('Update status request:', regn_no, 'status:', status, 'user:', req.user._id);
   if (!Appointment.RSVP_STATUSES.includes(status)) fail(400, 'Use Pending, Accepted, Rejected or Maybe');
-  const appointment = await Appointment.findOne(byRegistration(req, regn_no));
+  const appointment = await Appointment.findOne(byRegistration(req, regn_no)).select('+meet_link');
   console.log('Found appointment:', appointment ? appointment.regn_no : 'not found');
   if (!appointment) fail(404, 'Appointment not found');
   const guest = appointment.guests?.find((entry) => sameId(entry.user_id, req.user._id));
@@ -599,15 +614,11 @@ exports.updateStatus = route(async (req, res) => {
 });
 
 exports.joinAppointment = route(async (req, res) => {
-  res.set('Cache-Control', 'no-store');
   const appointment = await Appointment.findOne(byRegistration(req, req.query.regn_no))
     .select('+meet_code +meet_space +meet_link');
   if (!appointment) fail(404, 'Appointment not found');
-  const creator = appointment.requested_by
-    ? sameId(appointment.requested_by.user_id, req.user._id)
-    : isAdmin(req) || appointment.user_email_id === req.user.user_email_id;
   const guest = appointment.guests?.find((entry) => sameId(entry.user_id, req.user._id));
-  if (!creator && (!guest || guest.status === 'Rejected')) fail(403, 'Meeting access denied');
+  if (!canJoinAppointment(appointment, req, guest)) fail(403, 'Meeting access denied');
   if (appointment.ends_at <= new Date()) fail(410, 'This meeting has ended');
   if (appointment.meeting_type !== 'online' || !appointment.has_google_meet ||
       !appointment.starts_at || !appointment.ends_at) fail(404, 'No Google Meet link available');

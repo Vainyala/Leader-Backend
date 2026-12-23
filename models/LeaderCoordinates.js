@@ -6,7 +6,9 @@ const leaderCoordinatesSchema = new mongoose.Schema({
   title: String,
   leader_photo: String,
   member_name: String,
-  party: String,
+  party: String, // Legacy records use this field until their official party is updated.
+  official_party: String,
+  social_party: String,
   constituency: String,
   state: String,
   email_id: String,

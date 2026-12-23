@@ -36,7 +36,6 @@ module.exports = async function authenticate(req, res, next) {
     const token = authHeader.split(' ')[1];
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
-    console.log('authenticate: accessToken received: ', token, '\nDecoded payload: ', decoded);
    
     // Fetch user from DB using decoded _id
     const user = await User.findById(decoded.userId).select('-password'); // Exclude password
