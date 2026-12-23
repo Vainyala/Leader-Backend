@@ -6,6 +6,8 @@ const AppOwner = require('../models/AppOwner');
 const User = require('../models/User');
 const CryptoService = require('../services/cryptoService');
 
+router.get('/admin/google-meet/callback', controller.completeGoogleMeetConnection);
+
 router.use(async (req, res, next) => {
   const key = req.get('x-app-key');
   const token = /^Bearer (\S+)$/i.exec(req.get('authorization') || '')?.[1];
@@ -34,8 +36,10 @@ router.use(async (req, res, next) => {
     if (statusError) return res.status(403).json(statusError);
 
     req.user = user;
+    req.appointmentOwnerId = owner._id;
     req.appointmentAdminEmail = CryptoService.decrypt(owner.client_regd_email).trim().toLowerCase();
-    req.user_type = req.appointmentAdminEmail === user.user_email_id.trim().toLowerCase()
+    req.user_type = user.user_type === 'admin' &&
+      req.appointmentAdminEmail === user.user_email_id.trim().toLowerCase()
       ? 'admin' : 'user';
     return next();
   } catch (err) {
@@ -46,6 +50,8 @@ router.use(async (req, res, next) => {
 router.post('/', controller.createAppointment);
 router.get('/guests', controller.listEligibleGuests);
 router.get('/admin/invites', controller.getAdminInvites);
+router.get('/admin/google-meet', controller.getGoogleMeetConnection);
+router.post('/admin/google-meet/connect', controller.beginGoogleMeetConnection);
 router.patch('/admin/:regnNo/meeting', controller.updateAdminMeeting);
 router.get('/search', controller.findAppointment);
 router.get('/', controller.getAllAppointments);

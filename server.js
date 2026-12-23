@@ -64,7 +64,7 @@ const leaderEducationRoutes = require('./routes/leaderEducationRoutes');
 const leaderPresentAddressRoutes = require('./routes/leaderPresentAddressRoutes');
 const leaderPermAddressRoutes = require('./routes/leaderPermAddressRoutes');
 const leaderContactusRoutes = require('./routes/leaderContactusRoutes');
-// const leaderContactDetailsRoutes = require('./routes/leaderContactDetailsRoutes');
+//const leaderContactDetailsRoutes = require('./routes/leaderContactDetailsRoutes');
 const userImageRoutes = require('./routes/userImageRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
 const fcmRoutes = require('./routes/fcmRoutes');
@@ -142,8 +142,13 @@ app.use(express.json()); // For JSON payloads
 app.use(express.urlencoded({ extended: true })); // For form submissions
 
 app.use(requestId); // Inject requestId early
+const requestLogUrl = req => {
+  const pathname = req.originalUrl.split('?')[0];
+  return /^\/api\/appointments\/admin\/google-meet\/callback\/?$/i.test(pathname)
+    ? pathname : req.originalUrl;
+};
 app.use(morgan((tokens, req, res) => {
-  return `[${req.requestId}] ${tokens.method(req, res)} ${tokens.url(req, res)} ${tokens.status(req, res)} - ${tokens['response-time'](req, res)} ms`;
+  return `[${req.requestId}] ${tokens.method(req, res)} ${requestLogUrl(req)} ${tokens.status(req, res)} - ${tokens['response-time'](req, res)} ms`;
 }, {
   stream: {
     write: message => logger.info(message.trim())
@@ -152,7 +157,7 @@ app.use(morgan((tokens, req, res) => {
 
 // Log Incoming Requests (optional)
 app.use((req, res, next) => {
-  logger.info(`[${req.requestId}] Incoming ${req.method} ${req.originalUrl}`);
+  logger.info(`[${req.requestId}] Incoming ${req.method} ${requestLogUrl(req)}`);
   next();
 });
 
@@ -236,7 +241,7 @@ app.use('/api/personaldetails', leaderPersonalDetailsRoutes);
 app.use('/api/edudata', leaderEducationRoutes);
 app.use('/api/permaddress', leaderPermAddressRoutes);
 app.use('/api/contactus', leaderContactusRoutes);
-// app.use('/api/contact-details', leaderContactDetailsRoutes);
+//app.use('/api/contact-details', leaderContactDetailsRoutes);
 app.use('/api/preaddress', leaderPresentAddressRoutes);
 //app.use('/api/userimage', userImageRoutes);
 app.use('/api/leaderimage', leaderImageRoutes);

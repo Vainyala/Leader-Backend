@@ -3,6 +3,7 @@ node_modules/
 
 # Environment variables
 .env
+client_data_secrets.json
 
 # Uploaded images
 uploads/
