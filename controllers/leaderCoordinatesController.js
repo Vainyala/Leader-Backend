@@ -12,6 +12,15 @@ const {
 } = require('../utils/updateTracker'); // 06/01/2026
 const notificationService = require('../services/notificationService');
 
+function formatCoordinates(doc) {
+  const data = formatISTTimestamps(doc);
+  if (!Object.hasOwn(data, 'official_party') && Object.hasOwn(data, 'party')) {
+    data.official_party = data.party;
+  }
+  delete data.party;
+  return data;
+}
+
 // Get Leader Keys to be called during App Launch to store the leaders keys data
 
 // GET
@@ -43,7 +52,7 @@ exports.fetchMembercoordinates = async (req, res, next) => {
     }
 
     logger.info(`[${requestId}] Successfully fetched Leader Coordinates Data for ${leader_regd_mobile_no}`);
-    const formattedData = formatISTTimestamps(data);
+    const formattedData = formatCoordinates(data);
 
     // Update tracker flag: updatedCoordinates = false for the given device
     await updateTrackerFieldFalse(leader_regd_mobile_no, req.device_aaid, req.device_fingerprint, field_to_update);
@@ -75,7 +84,8 @@ exports.createMembercoordinates = async (req, res) => {
     const leader_regd_mobile_no = req.body.leader_regd_mobile_no;
     const title = req.body.title;
     const  member_name = req.body.member_name;
-    const  party = req.body.party;
+    const official_party = Object.hasOwn(req.body, 'official_party') ? req.body.official_party : req.body.party;
+    const social_party = req.body.social_party;
     const  constituency = req.body.constituency;
     const  state = req.body.state;
     const  email_id = req.body.email_id;
@@ -100,7 +110,8 @@ exports.createMembercoordinates = async (req, res) => {
       leader_regd_mobile_no,
       title,
       member_name,
-      party,
+      official_party,
+      social_party,
       constituency,
       state,
       email_id,
@@ -115,7 +126,7 @@ exports.createMembercoordinates = async (req, res) => {
     await updateTrackerFieldTrue(leader_regd_mobile_no, 'updatedCoordinates');
     notificationService.notifyLeaderChange(leader_regd_mobile_no, 'profile details', 'added');
 
-    const formattedData = formatISTTimestamps(newLeader);
+    const formattedData = formatCoordinates(newLeader);
     res.status(201).json({ message: 'Leader coordinates created', data: formattedData });
   } catch (err) {
     console.error('Error creating leader coordinates:', err);
@@ -141,17 +152,23 @@ exports.updateMembercoordinates = async (req, res) => {
       return res.status(403).json({ status: 'error', message: 'Alert! Action forbidden' });
   }
 
-  leader_regd_mobile_no = req.body.leader_regd_mobile_no;
+  const leader_regd_mobile_no = req.body.leader_regd_mobile_no;
 
   try {
     const payload = req.body.leader_coordinates;
-    if (!payload) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       return res.status(400).json({ error: 'Missing leader_coordinates in request body' });
     }
 
+    const { party, ...fields } = payload;
+    if (!Object.hasOwn(fields, 'official_party') && Object.hasOwn(payload, 'party')) {
+      fields.official_party = party;
+    }
+    const update = { $set: fields };
+    if (Object.hasOwn(fields, 'official_party')) update.$unset = { party: 1 };
     const updated = await LeaderCoordinates.findOneAndUpdate(
       { leader_regd_mobile_no: leader_regd_mobile_no },
-      payload,
+      update,
       { new: true }
     );
 
@@ -164,7 +181,7 @@ exports.updateMembercoordinates = async (req, res) => {
     await updateTrackerFieldTrue(leader_regd_mobile_no, 'updatedCoordinates');
     notificationService.notifyLeaderChange(req.body.leader_regd_mobile_no, 'profile details', 'updated');
     
-    const formattedData = formatISTTimestamps(updated);
+    const formattedData = formatCoordinates(updated);
     res.status(200).json({ message: 'Leader coordinates updated', leader_coordinates: formattedData});
   } catch (err) {
     console.error('Error updating leader coordinates:', err);

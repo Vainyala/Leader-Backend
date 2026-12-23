@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const LeaderAbout = require('../models/LeaderAbout');
 const JoinMeApplication = require('../models/JoinMeApplication');
 const ApplicationMessage = require('../models/JoinMeApplicationMessage');
+const VoiceCall = require('../models/JoinMeVoiceCall');
 const MediaCorner = require('../models/mediaCorner');
 const Pincode = require('../models/Pincodes');
 const User = require('../models/User');
@@ -59,22 +60,30 @@ function formatApplication(application) {
     status: application.status ?? 'pending' };
 }
 
-async function includeConversation(applications) {
+async function includeConversation(applications, user) {
   if (!applications.length) return [];
   const ids = applications.map(application => application._id);
-  const [comments, startedChats] = await Promise.all([
+  const [comments, startedChats, incomingCalls] = await Promise.all([
     ApplicationMessage.find({ application_id: { $in: ids }, kind: 'comment' })
       .sort({ createdAt: 1, _id: 1 }).lean(),
     ApplicationMessage.distinct('application_id', {
       application_id: { $in: ids }, kind: 'chat', sender_role: 'admin'
-    })
+    }),
+    VoiceCall.find({
+      application_id: { $in: ids }, leader_regd_mobile_no: user.leader_regd_mobile_no,
+      recipient_id: user._id, active: true, status: 'ringing', expires_at: { $gt: new Date() }
+    }).select('application_id caller_name expires_at').lean()
   ]);
   const started = new Set(startedChats.map(String));
   const entries = new Map(ids.map(id => [String(id), []]));
   for (const comment of comments) entries.get(String(comment.application_id)).push(comment);
+  const callByApplication = new Map(incomingCalls.map(call => [String(call.application_id), {
+    call_id: call._id, caller_name: call.caller_name, expires_at: call.expires_at
+  }]));
   return applications.map(application => {
     const id = String(application._id);
-    return { ...formatApplication(application), comments: entries.get(id), chat_started: started.has(id) };
+    return { ...formatApplication(application), comments: entries.get(id), chat_started: started.has(id),
+      incoming_call: callByApplication.get(id) ?? null };
   });
 }
 
@@ -315,7 +324,7 @@ exports.listApplications = route(async (req, res) => {
   const applications = await JoinMeApplication.find(filter)
     .sort({ createdAt: -1, _id: -1 }).skip((page - 1) * 25).limit(26).lean();
   return res.json({
-    applications: await includeConversation(applications.slice(0, 25)),
+    applications: await includeConversation(applications.slice(0, 25), req.user),
     page, has_more: applications.length > 25
   });
 });
@@ -327,7 +336,7 @@ exports.getApplication = route(async (req, res) => {
   }
   const application = await JoinMeApplication.findOne({ ...visibleScope(req), _id: applicationId }).lean();
   if (!application) return res.status(404).json({ error: 'Application not found' });
-  const [result] = await includeConversation([application]);
+  const [result] = await includeConversation([application], req.user);
   return res.json(result);
 });
 

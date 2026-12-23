@@ -6,7 +6,6 @@ const AppOwner = require('../models/AppOwner');
 console.log('validateAppKey middleware loaded');
 
 module.exports = async function validateAppKey(req, res, next) {
-  console.log('req.headers: ', req.headers);
 
   const incomingKey = req.headers['x-app-key']; //|| req.headers['x-app_key'];
   //const expectedKey = generateAppKey();
@@ -51,8 +50,6 @@ module.exports = async function validateAppKey(req, res, next) {
     return res.status(404).json({ message: 'Invalid User Email Id' });
   }
 
-  console.log(' Incoming app-key:', incomingKey);
-  console.log(' Generated app-key:', expectedKey);
   console.log(' Device User Agent:', deviceInfo);
   console.log(' Device AAID:', device_aaid);
   console.log(' Device Fingerprint:', device_fingerprint);

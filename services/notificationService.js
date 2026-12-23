@@ -6,7 +6,6 @@ const { getMessaging } = require("firebase-admin/messaging");
 
 const User = require("../models/User");
 const Notification = require("../models/Notification");
-const LeaderCoordinates = require("../models/LeaderCoordinates");
 const { FcmTokenOwner } = Notification;
 
 const serviceAccount = require(path.resolve(process.env.FIREBASE_SERVICE_ACCOUNT));
@@ -28,7 +27,7 @@ if (getApps().length === 0) {
 | FCM requires every value in `data` to be a string.
 |--------------------------------------------------------------------------
 */
-const sendNotification = async ({ token, title, body, type = "general", data = {} }) => {
+const sendNotification = async ({ token, title, body, type = "general", data = {}, dataOnly = false, ttl }) => {
   const stringData = {};
   for (const [k, v] of Object.entries(data)) {
     if (v !== undefined && v !== null) stringData[k] = String(v);
@@ -36,14 +35,14 @@ const sendNotification = async ({ token, title, body, type = "general", data = {
 
   const message = {
     token,
-    notification: { title: String(title), body: String(body) },
+    ...(!dataOnly && { notification: { title: String(title), body: String(body) } }),
     data: {
       ...stringData,
       type: String(type),
       title: String(title),
       body: String(body),
     },
-    android: { priority: "high" },
+    android: { priority: "high", ...(ttl !== undefined && { ttl }) },
   };
 
   try {
@@ -161,10 +160,12 @@ console.log(`notifyLeaderUsers: Found ${users.length} users for leader ${leader_
 */
 const notifyLeaderChange = (leader_regd_mobile_no, section, action = "updated") => {
   (async () => {
-    const leader = await LeaderCoordinates.findOne({ leader_regd_mobile_no })
-      .select("member_name")
-      .lean();
-    const who = leader?.member_name || "Your leader";
+    const admins = await User.find({
+      leader_regd_mobile_no,
+      user_type: "admin",
+      user_status: { $in: ["active", null] },
+    }).select("name").limit(2).lean();
+    const who = (admins.length === 1 ? admins[0].name?.trim() : "") || "Your leader";
 
     await notifyLeaderUsers(leader_regd_mobile_no, {
       title: "Leader Update",

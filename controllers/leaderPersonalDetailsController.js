@@ -113,21 +113,23 @@ exports.updatePersonaldetails = async (req, res) => {
     if (!payload) {
       return res.status(400).json({ error: 'Missing personal_details in request body' });
     }
+    const { leader_regd_mobile_no } = payload;
 
     const updated = await LeaderPersonalDetails.findOneAndUpdate(
-      { leader_regd_mobile_no: req.body.leader_regd_mobile_no },
+      { leader_regd_mobile_no },
       payload,
       { new: true }
     );
+    console.log('updatePersonaldetails: Updated Data:', updated);
 
     if (!updated) {
-      return res.status(404).json({ error: 'Personal Details data not found for mobile ' + req.params.mobile });
+      return res.status(404).json({ error: 'Personal Details data not found for mobile ' + leader_regd_mobile_no });
     }
 
     // 06/01/2026  -- Implemented update status = True logic 
     // in UpdateTrackerModel and BootstrapLog Collections
     await updateTrackerFieldTrue(leader_regd_mobile_no, 'updatedPersdet');
-    notificationService.notifyLeaderChange(req.body.leader_regd_mobile_no, 'personal details', 'updated');
+    notificationService.notifyLeaderChange(leader_regd_mobile_no, 'personal details', 'updated');
 
     const formattedData = formatISTTimestamps(updated);
     res.status(200).json({ message: 'Personal Details data updated', personal_details: formattedData });
