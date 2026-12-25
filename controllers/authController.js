@@ -471,7 +471,6 @@ exports.adminLogin = async (req, res) => {
     const app_key = owner.app_key;
     const leader_regd_mobile_no = CryptoService.decrypt(owner.client_regd_mobile_no);
 
-    console.log('authController: adminLogin API: leader_regd_mobile_no: :', leader_regd_mobile_no, ' app_key: ', app_key);
 
 
     //Logic to generate token and ebbed app_key and leader_regd_mobile_no

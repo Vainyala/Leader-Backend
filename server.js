@@ -355,7 +355,8 @@ mongoose.connect(process.env.MONGODB_URI, {
 connectDB()
   .then(() => {
     require('./services/appointmentReminderScheduler')();
-    app.listen(PORT, () => logger.info(`Server running on port ${PORT}`));
+    const server = app.listen(PORT, () => logger.info(`Server running on port ${PORT}`));
+    require('./services/joinMeVoiceRelay').attachJoinMeVoiceRelay(server, allowedOrigins);
   })
   .catch(err => {
     logger.error('Server startup aborted due to DB error');
