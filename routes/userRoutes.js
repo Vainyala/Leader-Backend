@@ -17,6 +17,9 @@ const {
     verifyEmailOTP 
   } = userController;
 
+// Profession options used by the registration dropdown.
+router.get('/professions',  userController.listProfessions);
+
 //console.log("userRoutes.js for view/edit profile: userController keys:", Object.keys(userController));
 
 // View profile (GET)

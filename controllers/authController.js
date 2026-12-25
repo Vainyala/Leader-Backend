@@ -8,6 +8,7 @@ require('dotenv').config();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const Profession = require('../models/Profession');
 const RefreshToken = require('../models/RefreshToken');
 const Registeruser = require('../models/Registeruser');
 const sendEmailOTP = require('../utils/sendOTP');
@@ -231,10 +232,25 @@ await sendGreeting(
     console.log('Request Body:', req.body);
     console.log('Request File:', req.file);
 
-    const { leader_regd_mobile_no, user_email_id, password, name, mobile, profile_image, address, city, district, state, pincode, facebook, twitter, instagram } = req.body;
+    const { leader_regd_mobile_no, user_email_id, password, 
+      name, mobile, profile_image, address, city, district, state, pincode, facebook, twitter, instagram,
+      gender, profession } = req.body;
 
     if ( !leader_regd_mobile_no || !user_email_id || !password || !name || !mobile || !address || !district || !state || !pincode ) {
       return res.status(400).json({ message: 'Missing params, check and try again' });
+    }
+
+    const normalizedGender = typeof gender === 'string' ? gender.trim().toLowerCase() : '';
+    if (!['male', 'female', 'transgender'].includes(normalizedGender)) {
+      return res.status(400).json({ message: 'Gender must be male, female, or transgender' });
+    }
+    const normalizedProfession = typeof profession === 'string' ? profession.trim() : '';
+    if (!normalizedProfession) {
+      return res.status(400).json({ message: 'Profession is required' });
+    }
+    const selectedProfession = await Profession.findOne({ name: normalizedProfession }).select('_id').lean();
+    if (!selectedProfession) {
+      return res.status(400).json({ message: 'Select a profession from the available professions' });
     }
 
     const registeruser = await Registeruser.findOne({
@@ -270,6 +286,8 @@ await sendGreeting(
       user_email_id: user_email_id.toLowerCase().trim(),
       password: hashedPassword,
       name,
+      gender: normalizedGender,
+      profession: normalizedProfession,
       mobile,
       profile_image,
       address,
