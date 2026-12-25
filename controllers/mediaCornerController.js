@@ -129,6 +129,9 @@ exports.createMediaCorner = async (req, res) => {
       media_narration,
       media_url,
       media_type,
+      media_author,
+      media_content,
+      media_foreword,
       about_section_id,
       custom_text,
       user_input,
@@ -301,6 +304,11 @@ exports.createMediaCorner = async (req, res) => {
         media_url || null,
 
       media_type: canonicalType,
+      ...(canonicalType === 'Book' && {
+        media_author: media_author || null,
+        media_content: media_content || null,
+        media_foreword: Array.isArray(media_foreword) ? media_foreword : (media_foreword ? JSON.parse(media_foreword) : [])
+      }),
       ...(isJoinMe && normalizedUserInput === 'Yes' && { joinme_application: true }),
       media_timeline: mediaTimeline ?? new Date(timelineWindow().today),
 
@@ -806,6 +814,17 @@ exports.updateMediaCorner =
           return invalidMediaType(res);
         }
         updatePayload.media_type = canonicalType;
+      }
+
+      if ((updatePayload.media_type ?? existing.media_type) === 'Book') {
+        for (const field of ['media_author', 'media_content']) {
+          if (Object.hasOwn(req.body, field)) updatePayload[field] = req.body[field] || null;
+        }
+        if (Object.hasOwn(req.body, 'media_foreword')) {
+          updatePayload.media_foreword = Array.isArray(req.body.media_foreword)
+            ? req.body.media_foreword
+            : JSON.parse(req.body.media_foreword || '[]');
+        }
       }
 
       const isAboutCard = existing.media_type === 'about';

@@ -3,7 +3,7 @@ const LeaderCoordinates = require('./LeaderCoordinates');
 const { getISTDate } = require('../utils/helperFunctions');
 const { timelineWindow } = require('../utils/mediaTimeline');
 
-const mediaTypes = ['Home', 'Highlights', 'AN', 'LN', 'PG', 'Public', 'UE', 'DL', 'VE', 'AS', 'AW', 'about', 'PE', 'PM'];
+const mediaTypes = ['Home', 'Highlights', 'AN', 'LN', 'PG', 'Journal', 'Book', 'Articles', 'UE', 'DL', 'VE', 'AS', 'AW', 'about', 'PE', 'PM'];
 const mediaTypesByKey = new Map(mediaTypes.map(type => [type.toLowerCase(), type]));
 function normalizeMediaType(value) {
   return typeof value === 'string' ? mediaTypesByKey.get(value.trim().toLowerCase()) : undefined;
@@ -29,6 +29,20 @@ const mediaCornerSchema = new mongoose.Schema(
     media_url: {
       type: String,
       default: null
+    },
+
+    // Additional metadata used only for Book media.
+    media_author: { type: String, default: undefined },
+    media_content: { type: String, default: undefined },
+    media_foreword: {
+      type: [{
+        writer_name: { type: String, default: null },
+        writer_position: { type: String, default: null },
+        date_written: { type: Date, default: null },
+        writer_image: { type: String, default: null },
+        writer_content: { type: String, default: null }
+      }],
+      default: undefined
     },
 
     media_type: {
