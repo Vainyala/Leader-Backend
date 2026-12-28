@@ -3,7 +3,7 @@ const LeaderCoordinates = require('./LeaderCoordinates');
 const { getISTDate } = require('../utils/helperFunctions');
 const { timelineWindow } = require('../utils/mediaTimeline');
 
-const mediaTypes = ['Home', 'Highlights', 'AN', 'LN', 'PG', 'Journal', 'Book', 'Articles', 'UE', 'DL', 'VE', 'AS', 'AW', 'about', 'PE', 'PM'];
+const mediaTypes = ['Home', 'Highlights', 'AN', 'LN', 'PG', 'Journal', 'profileSummary', 'Book', 'Articles', 'UE', 'DL', 'VE', 'AS', 'AW', 'about', 'PE', 'PM'];
 const mediaTypesByKey = new Map(mediaTypes.map(type => [type.toLowerCase(), type]));
 function normalizeMediaType(value) {
   return typeof value === 'string' ? mediaTypesByKey.get(value.trim().toLowerCase()) : undefined;
@@ -65,7 +65,8 @@ const mediaCornerSchema = new mongoose.Schema(
     },
 
     media_file: {
-      type: String,
+      // Most media types store one filename; Books store an array of filenames.
+      type: mongoose.Schema.Types.Mixed,
       default: null
     },
 
