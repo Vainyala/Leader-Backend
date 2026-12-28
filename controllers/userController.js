@@ -1,5 +1,6 @@
 const { formatISTTimestamps } = require('../utils/timeFormatter');
 const User = require('../models/User');
+const Profession = require('../models/Profession');
 const logger = require('../utils/logger');
 const bcrypt = require('bcryptjs'); //  For Change Password --- Hashing
 const sendEmailOTP = require('../utils/sendOTP');
@@ -472,9 +473,9 @@ async function* excelWorkbook(columns, records) {
   yield '</Table></Worksheet></Workbook>';
 }
 
-const SUMMARY = 'name mobile user_email_id city user_type user_status';
+const SUMMARY = 'name mobile user_email_id city gender profession user_type user_status';
 const DETAILS = [
-  '_id', 'leader_regd_mobile_no', 'name', 'mobile', 'user_email_id', 'profile_image',
+  '_id', 'leader_regd_mobile_no', 'name', 'mobile', 'user_email_id', 'profile_image', 'gender', 'profession',
   'address', 'city', 'district', 'state', 'pincode', 'facebook', 'twitter', 'instagram',
   'user_type', 'user_status', 'user_status_reason', 'user_status_changed_at',
   'user_status_changed_by', 'isEmailVerified', 'isEmailOTPVerified', 'createdAt', 'updatedAt'
@@ -509,6 +510,15 @@ exports.listUsers = async (req, res, next) => {
     res.json({ total, page, limit, users: users.map(withStatus) });
   } catch (err) {
     next(err);
+  }
+};
+
+exports.listProfessions = async (req, res, next) => {
+  try {
+    const professions = await Profession.find({}).select('name').sort({ name: 1 }).lean();
+    return res.json({ professions: professions.map(({ name }) => name) });
+  } catch (err) {
+    return next(err);
   }
 };
 

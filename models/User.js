@@ -8,6 +8,8 @@ const userSchema = new mongoose.Schema({
   leader_regd_mobile_no: { type: String, required: true },
   user_email_id: { type: String, required: true },
   name: String,
+  gender: { type: String, enum: ['male', 'female', 'transgender'], default: null },
+  profession: { type: String, trim: true, default: null },
   mobile: String,
   profile_image: String,
   address: String,
