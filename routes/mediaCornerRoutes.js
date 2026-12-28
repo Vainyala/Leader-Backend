@@ -1,10 +1,38 @@
 const express = require('express');
 const router = express.Router();
-const path = require('path');
+const fs = require('fs');
 
 // Multer configuration
 const uploadMedia =
   require('../config/multerv2')('media_corner');
+
+function removeUploadedFiles(files = []) {
+  for (const file of files) {
+    if (!file?.filename) continue;
+    try { if (file.path && fs.existsSync(file.path)) fs.unlinkSync(file.path); } catch { /* best effort */ }
+  }
+}
+
+function collectMediaUploads(req, res, next) {
+  const files = req.files || [];
+  const mediaFiles = files.filter(file => file.fieldname === 'media_file');
+  const writerFiles = files.filter(file => file.fieldname === 'writer_image' ||
+    /^writer_image_\d+$/.test(file.fieldname) || /^media_foreword\[\d+\]\[writer_image\]$/.test(file.fieldname));
+  const unknown = files.find(file => !mediaFiles.includes(file) && !writerFiles.includes(file));
+  if (unknown || mediaFiles.length > 10 || writerFiles.length > 10) {
+    removeUploadedFiles(files);
+    return res.status(400).json({ error: 'Only up to 10 media_file uploads and 10 writer_image uploads are allowed for a Book.' });
+  }
+  req.mediaFiles = mediaFiles;
+  req.writerImageFiles = writerFiles;
+  // Keep req.file compatible with the existing single-file controller paths.
+  req.file = mediaFiles[0] || null;
+  next();
+}
+
+function cleanupRejectedUploads(req, res) {
+  if (res.statusCode >= 400) removeUploadedFiles(req.files || []);
+}
 
 
 const {
@@ -35,7 +63,8 @@ const requireLeaderAdmin = (req, res, next) => {
 // ============================================================
 router.post(
   '/',
-  uploadMedia.single('media_file'),
+  uploadMedia.any(),
+  collectMediaUploads,
   validateAppKey,
   authenticate,
   requireLeaderAdmin,
@@ -44,18 +73,14 @@ router.post(
 
     try {
 
-      req.body.media_file =
-        req.file
-          ? path.join('', req.file.filename)
-          : null;
-
-
       await createMediaCorner(
         req,
         res
       );
+      cleanupRejectedUploads(req, res);
 
     } catch (error) {
+      removeUploadedFiles(req.files || []);
 
       res.status(400).json({
 
@@ -101,7 +126,8 @@ router.get(
 // ============================================================
 router.put(
   '/',
-  uploadMedia.single('media_file'),
+  uploadMedia.any(),
+  collectMediaUploads,
   validateAppKey,
   authenticate,
   requireLeaderAdmin,
@@ -110,18 +136,14 @@ router.put(
 
     try {
 
-      req.body.media_file =
-        req.file
-          ? path.join('', req.file.filename)
-          : null;
-
-
       await updateMediaCorner(
         req,
         res
       );
+      cleanupRejectedUploads(req, res);
 
     } catch (error) {
+      removeUploadedFiles(req.files || []);
 
       res.status(400).json({
 

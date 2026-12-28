@@ -14,6 +14,85 @@ const notificationService = require('../services/notificationService');
 const { DAY_MS, parseMediaTimeline, timelineWindow, sortMedia, groupMediaHistory, legacyTimelineDate } =
   require('../utils/mediaTimeline');
 
+const MAX_BOOK_MEDIA_FILES = 10;
+const PASSPORT_ASPECT_RATIO = 35 / 45;
+
+function parseBookForeword(value) {
+  if (value === undefined || value === null || value === '') return [];
+  const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+  if (!Array.isArray(parsed)) throw new Error('media_foreword must be a JSON array.');
+  return parsed;
+}
+
+function imageDimensions(filename) {
+  const data = fs.readFileSync(filename);
+  if (data.length >= 24 && data.toString('hex', 0, 8) === '89504e470d0a1a0a') {
+    return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
+  }
+  if (data.length < 4 || data[0] !== 0xff || data[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 4 < data.length) {
+    if (data[offset] !== 0xff) { offset++; continue; }
+    const marker = data[offset + 1];
+    offset += 2;
+    if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (offset + 2 > data.length) return null;
+    const length = data.readUInt16BE(offset);
+    if (length < 2 || offset + length > data.length) return null;
+    if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker)) {
+      return { height: data.readUInt16BE(offset + 3), width: data.readUInt16BE(offset + 5) };
+    }
+    offset += length;
+  }
+  return null;
+}
+
+function validatePassportWriterImage(file) {
+  if (!file || !['image/jpeg', 'image/jpg', 'image/png'].includes(file.mimetype)) {
+    throw new Error('Each writer_image must be one JPEG or PNG passport-size portrait image.');
+  }
+  const dimensions = imageDimensions(file.path);
+  if (!dimensions?.width || !dimensions?.height) {
+    throw new Error(`Could not read image dimensions for ${file.fieldname}. Upload a valid JPEG or PNG image.`);
+  }
+  const ratio = dimensions.width / dimensions.height;
+  if (dimensions.width < 300 || dimensions.height < 380 || Math.abs(ratio - PASSPORT_ASPECT_RATIO) > 0.08) {
+    throw new Error(`writer_image ${file.fieldname} must be a passport-size portrait (about 35:45 ratio, at least 300x380 pixels).`);
+  }
+}
+
+function attachForewordImages(forewords, files = [], existing = [], { requireImages = false } = {}) {
+  if (!Array.isArray(forewords)) throw new Error('media_foreword must be a JSON array.');
+  if (forewords.length > 10) throw new Error('media_foreword supports up to 10 foreword writers.');
+  const indexed = new Map();
+  const repeated = [];
+  for (const file of files) {
+    const match = /^writer_image_(\d+)$/.exec(file.fieldname) ||
+      /^media_foreword\[(\d+)\]\[writer_image\]$/.exec(file.fieldname);
+    if (match) {
+      const index = Number(match[1]);
+      if (index >= forewords.length || indexed.has(index)) throw new Error(`Invalid or duplicate writer image field: ${file.fieldname}.`);
+      indexed.set(index, file);
+    } else if (file.fieldname === 'writer_image') {
+      repeated.push(file);
+    }
+  }
+  if (repeated.length && indexed.size) throw new Error('Use either repeated writer_image fields or indexed writer_image_0 fields, not both.');
+  if (repeated.length > forewords.length) throw new Error('There cannot be more writer_image files than foreword entries.');
+  return forewords.map((entry, index) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error(`media_foreword[${index}] must be an object.`);
+    const file = indexed.get(index) || repeated[index];
+    if (file) validatePassportWriterImage(file);
+    const writerImage = file?.filename || existing[index]?.writer_image || entry.writer_image || null;
+    if (requireImages && !file) throw new Error(`Upload a passport-size writer_image for foreword entry ${index + 1}.`);
+    return { ...entry, writer_image: writerImage };
+  });
+}
+
+function filenamesOf(value) {
+  return (Array.isArray(value) ? value : [value]).filter(filename => typeof filename === 'string' && filename && filename !== 'null');
+}
+
 
 /**
  * ============================================================
@@ -142,6 +221,25 @@ exports.createMediaCorner = async (req, res) => {
     if (!canonicalType) {
       if (req.file) deleteFile(req.file.filename);
       return invalidMediaType(res);
+    }
+    const mediaFiles = req.mediaFiles || (req.file ? [req.file] : []);
+    let bookForeword = [];
+    if (canonicalType === 'Book') {
+      if (mediaFiles.length < 1 || mediaFiles.length > MAX_BOOK_MEDIA_FILES) {
+        return res.status(400).json({ error: `Book media_file requires 1 to ${MAX_BOOK_MEDIA_FILES} uploaded files.` });
+      }
+      try {
+        bookForeword = attachForewordImages(
+          parseBookForeword(media_foreword),
+          req.writerImageFiles || [],
+          [],
+          { requireImages: true }
+        );
+      } catch (error) {
+        return res.status(400).json({ error: error.message });
+      }
+    } else if (mediaFiles.length > 1 || (req.writerImageFiles || []).length) {
+      return res.status(400).json({ error: 'Multiple media_file and writer_image uploads are only supported for Book media_type.' });
     }
     const mediaTimeline = parseMediaTimeline(req.body.media_timeline);
     if (mediaTimeline === undefined || (mediaTimeline && +mediaTimeline > timelineWindow().today)) {
@@ -307,13 +405,14 @@ exports.createMediaCorner = async (req, res) => {
       ...(canonicalType === 'Book' && {
         media_author: media_author || null,
         media_content: media_content || null,
-        media_foreword: Array.isArray(media_foreword) ? media_foreword : (media_foreword ? JSON.parse(media_foreword) : [])
+        media_foreword: bookForeword
       }),
       ...(isJoinMe && normalizedUserInput === 'Yes' && { joinme_application: true }),
       media_timeline: mediaTimeline ?? new Date(timelineWindow().today),
 
-      media_file:
-        mediaFilePath,
+      media_file: canonicalType === 'Book'
+        ? mediaFiles.map(file => file.filename)
+        : mediaFilePath,
 
       user_input:
         normalizedUserInput,
@@ -588,18 +687,19 @@ console.log("hostUrl", hostUrl);
         obj.media_timeline ??= legacyTimelineDate(obj);
 
 
-        if (
-          obj.media_file &&
-          obj.media_file !== 'null'
-        ) {
-
-          obj.media_file_url =
-            `${hostUrl}/media/${obj.media_file}`;
- 
-        } else {
-
-          obj.media_file_url =
-            null;
+        const mediaFilenames = filenamesOf(obj.media_file);
+        obj.media_file_url = mediaFilenames.length
+          ? (Array.isArray(obj.media_file)
+            ? mediaFilenames.map(filename => `${hostUrl}/media/${filename}`)
+            : `${hostUrl}/media/${mediaFilenames[0]}`)
+          : null;
+        if (Array.isArray(obj.media_foreword)) {
+          obj.media_foreword = obj.media_foreword.map(writer => ({
+            ...writer,
+            writer_image_url: writer.writer_image
+              ? `${hostUrl}/media/${writer.writer_image}`
+              : null
+          }));
         }
       //  console.log("updatedRecords", updatedRecords);
 
@@ -816,15 +916,32 @@ exports.updateMediaCorner =
         updatePayload.media_type = canonicalType;
       }
 
-      if ((updatePayload.media_type ?? existing.media_type) === 'Book') {
+      const finalMediaType = updatePayload.media_type ?? existing.media_type;
+      const mediaFiles = req.mediaFiles || (req.file ? [req.file] : []);
+      const writerImageFiles = req.writerImageFiles || [];
+      if (finalMediaType === 'Book') {
+        if (mediaFiles.length > MAX_BOOK_MEDIA_FILES) {
+          return res.status(400).json({ error: `Book media_file supports up to ${MAX_BOOK_MEDIA_FILES} uploaded files.` });
+        }
         for (const field of ['media_author', 'media_content']) {
           if (Object.hasOwn(req.body, field)) updatePayload[field] = req.body[field] || null;
         }
-        if (Object.hasOwn(req.body, 'media_foreword')) {
-          updatePayload.media_foreword = Array.isArray(req.body.media_foreword)
-            ? req.body.media_foreword
-            : JSON.parse(req.body.media_foreword || '[]');
+        if (Object.hasOwn(req.body, 'media_foreword') || writerImageFiles.length) {
+          try {
+            const foreword = Object.hasOwn(req.body, 'media_foreword')
+              ? parseBookForeword(req.body.media_foreword)
+              : (existing.media_foreword || []);
+            updatePayload.media_foreword = attachForewordImages(
+              foreword,
+              writerImageFiles,
+              existing.media_foreword || []
+            );
+          } catch (error) {
+            return res.status(400).json({ error: error.message });
+          }
         }
+      } else if (mediaFiles.length > 1 || writerImageFiles.length) {
+        return res.status(400).json({ error: 'Multiple media_file and writer_image uploads are only supported for Book media_type.' });
       }
 
       const isAboutCard = existing.media_type === 'about';
@@ -976,16 +1093,13 @@ exports.updateMediaCorner =
       // ------------------------------------------------------
       // File handling
       // ------------------------------------------------------
-      if (req.file) {
-
-        updatePayload.media_file =
-          req.file.filename;
-
+      if (mediaFiles.length) {
+        updatePayload.media_file = finalMediaType === 'Book'
+          ? mediaFiles.map(file => file.filename)
+          : mediaFiles[0].filename;
       } else {
-
-        // Keep old file
-        updatePayload.media_file =
-          existing.media_file;
+        // Keep existing files when no replacement was uploaded.
+        updatePayload.media_file = existing.media_file;
       }
 
 
@@ -1017,15 +1131,19 @@ exports.updateMediaCorner =
       // ------------------------------------------------------
       // Delete old file only after DB update
       // ------------------------------------------------------
-      if (
-        req.file &&
-        existing.media_file &&
-        existing.media_file !== req.file.filename
-      ) {
-
-        deleteFile(
-          existing.media_file
+      if (mediaFiles.length) {
+        const retainedMediaFiles = new Set(filenamesOf(updatedMedia.media_file));
+        for (const filename of filenamesOf(existing.media_file)) {
+          if (!retainedMediaFiles.has(filename)) deleteFile(filename);
+        }
+      }
+      if (updatePayload.media_foreword) {
+        const retainedWriterImages = new Set(
+          (updatedMedia.media_foreword || []).map(writer => writer.writer_image).filter(Boolean)
         );
+        for (const writer of existing.media_foreword || []) {
+          if (writer.writer_image && !retainedWriterImages.has(writer.writer_image)) deleteFile(writer.writer_image);
+        }
       }
 
 
@@ -1137,36 +1255,22 @@ exports.deleteMediaCornerImage =
       // ------------------------------------------------------
       // Delete physical file
       // ------------------------------------------------------
-      if (
-        profile.media_file &&
-        profile.media_file !== 'null'
-      ) {
-
-        deleteFile(
-          profile.media_file
-        );
-
-
-        await logFileChange({
-
-          leader_regd_mobile_no:
-            leader_regd_mobile_no ||
-            profile.leader_regd_mobile_no,
-
-          action:
-            'Deleted',
-
-          filename:
-            profile.media_file,
-
-          field:
-            'media_file',
-
-          requestId,
-
-          userId
-        });
-
+      const filesToDelete = [
+        ...filenamesOf(profile.media_file),
+        ...(profile.media_foreword || []).map(writer => writer.writer_image).filter(Boolean)
+      ];
+      if (filesToDelete.length) {
+        for (const filename of new Set(filesToDelete)) {
+          deleteFile(filename);
+          await logFileChange({
+            leader_regd_mobile_no: leader_regd_mobile_no || profile.leader_regd_mobile_no,
+            action: 'Deleted',
+            filename,
+            field: 'media_file',
+            requestId,
+            userId
+          });
+        }
       } else {
 
         console.log(
