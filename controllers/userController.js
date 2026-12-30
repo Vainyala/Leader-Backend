@@ -473,7 +473,7 @@ async function* excelWorkbook(columns, records) {
   yield '</Table></Worksheet></Workbook>';
 }
 
-const SUMMARY = 'name mobile user_email_id city gender profession user_type user_status';
+const SUMMARY = 'name mobile user_email_id profile_image city gender profession user_type user_status';
 const DETAILS = [
   '_id', 'leader_regd_mobile_no', 'name', 'mobile', 'user_email_id', 'profile_image', 'gender', 'profession',
   'address', 'city', 'district', 'state', 'pincode', 'facebook', 'twitter', 'instagram',
@@ -494,6 +494,9 @@ const moderationTarget = (req) => ({
 });
 const withStatus = (user) => ({
   ...user,
+  profile_image: user.profile_image
+    ? `${(process.env.HOST_URL || '').replace(/\/$/, '')}/profile/${user.profile_image}`
+    : user.profile_image,
   user_type: user.user_type ?? 'user',
   user_status: user.user_status ?? 'active'
 });
